@@ -143,3 +143,18 @@ The selector rejects swing candles wider than 3% and stop distances over 2.5%
 after the buffer and outward tick rounding. It never clips a distant swing or
 searches older swings to force a result. Entry callers skip when all timeframes
 fail; live callers retain existing protection and only apply tighter stops.
+
+`refine_swing_protection` manages the whole timeframe decision. If 1m history
+is gapped or unreliable, it returns the nearest trustworthy coarser swing.
+Missing timestamps, duplicates, stale bars, zero-volume bars, or frequent price
+gaps make a source unreliable. Price gaps are non-overlapping candle ranges
+separated by more than 0.1% and two price-precision ticks; more than 20% of
+transitions, with at least two gaps, rejects the timeframe.
+
+The 3% candle-width threshold prompts refinement. It can be relaxed for a
+coarser fallback after finer data fails, while the buffered stop-distance cap,
+three-hour swing age, confirmation and unbroken-swing requirements still apply.
+If no coarser swing fits, the result has no placement. A missing timeframe in
+the input mapping requests that interval; an empty list means the read finished
+without usable data. Live callers can therefore keep exchange reads off the
+protective exit path while this decision remains shared with entry strategies.

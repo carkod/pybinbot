@@ -3,7 +3,10 @@ from copy import deepcopy
 import pytest
 
 from pybinbot import Position
-from pybinbot.strategy.swing_protection import recent_swing_protection
+from pybinbot.strategy.swing_protection import (
+    recent_swing_protection,
+    refine_swing_protection,
+)
 
 
 NOW_MS = 1_800_000_000_000
@@ -12,18 +15,22 @@ NOW_MS = 1_800_000_000_000
 def candles(interval=15, *, high=102.0, count=12):
     interval_ms = interval * 60_000
     highs = [100.0] * (count - 5) + [100, 101, high, 101, 100]
-    return [
-        [
-            NOW_MS - (count - index) * interval_ms,
-            value - 0.1,
-            value,
-            value - 0.2,
-            value - 0.1,
-            10,
-            NOW_MS - (count - index - 1) * interval_ms - 1,
-        ]
-        for index, value in enumerate(highs)
-    ]
+    rows = []
+    previous_close = highs[0] - 0.1
+    for index, value in enumerate(highs):
+        rows.append(
+            [
+                NOW_MS - (count - index) * interval_ms,
+                previous_close,
+                max(value, previous_close),
+                min(value - 0.2, previous_close),
+                value - 0.1,
+                10,
+                NOW_MS - (count - index - 1) * interval_ms - 1,
+            ]
+        )
+        previous_close = value - 0.1
+    return rows
 
 
 def resolve(rows, *, interval=15, position=Position.short, **kwargs):
@@ -72,8 +79,8 @@ def test_six_percent_candle_requires_a_smaller_timeframe_even_with_a_nearby_peak
     assert resolve(candles(5), interval=5) is not None
 
 
-def test_tiny_candles_cannot_hide_a_stop_more_than_two_and_a_half_percent_away():
-    assert resolve(candles(high=106.35)) is None
+def test_wide_candle_fallback_cannot_hide_a_stop_more_than_two_and_a_half_percent_away():
+    assert resolve(candles(high=106.35), max_candle_range_pct=None) is None
 
 
 def test_stop_distance_includes_buffer_and_outward_tick_rounding():
@@ -151,3 +158,114 @@ def test_latest_wide_swing_does_not_fall_back_to_an_arbitrary_older_peak():
     rows = candles(high=106.35)
     rows[3][2] = 101
     assert resolve(rows) is None
+
+
+def wide_candles(interval):
+    rows = candles(interval)
+    rows[-3][3] = 95.0
+    return rows
+
+
+def refine(history, *, position=Position.short):
+    if position == Position.long:
+        history = {
+            interval: [
+                [t, 200 - o, 200 - low, 200 - high, 200 - c, v, end]
+                for t, o, high, low, c, v, end in rows
+            ]
+            for interval, rows in history.items()
+        }
+    return refine_swing_protection(
+        history,
+        position=position,
+        reference_price=100,
+        now_ms=NOW_MS,
+        price_precision=4,
+    )
+
+
+def test_wide_candles_request_the_next_finer_timeframe():
+    decision = refine({15: wide_candles(15), 5: wide_candles(5)})
+    assert decision.protection is None
+    assert decision.required_interval_minutes == 1
+
+
+def test_continuous_one_minute_data_is_used_when_coarser_candles_are_wide():
+    decision = refine({15: wide_candles(15), 5: wide_candles(5), 1: candles(1)})
+    assert decision.protection is not None
+    assert decision.protection.interval_minutes == 1
+    assert not decision.used_coarser_fallback
+
+
+@pytest.mark.parametrize(
+    "problem", ["missing", "empty", "stale", "duplicate", "no_trades", "price_gaps"]
+)
+@pytest.mark.parametrize("position", [Position.short, Position.long])
+def test_untrustworthy_one_minute_history_falls_back_to_safe_five_minute_structure(
+    problem,
+    position,
+):
+    fine = candles(1)
+    if problem == "missing":
+        fine.pop(-4)
+    elif problem == "empty":
+        fine = []
+    elif problem == "stale":
+        fine.pop()
+    elif problem == "duplicate":
+        fine.append(deepcopy(fine[-1]))
+    elif problem == "no_trades":
+        fine[-4][5] = 0
+    else:
+        for index, row in enumerate(fine):
+            offset = 2 if index % 2 else 0
+            row[1:5] = [value + offset for value in row[1:5]]
+    decision = refine(
+        {15: wide_candles(15), 5: wide_candles(5), 1: fine}, position=position
+    )
+    assert decision.protection is not None
+    assert decision.protection.interval_minutes == 5
+    assert decision.protection.candle_range_pct > 3
+    assert decision.protection.distance_pct < 2.5
+    assert decision.used_coarser_fallback
+    assert decision.required_interval_minutes is None
+
+
+def test_untrustworthy_five_minute_history_falls_back_to_fifteen_minutes():
+    fine = candles(5)
+    fine.pop(-4)
+    decision = refine({15: wide_candles(15), 5: fine})
+    assert decision.protection is not None
+    assert decision.protection.interval_minutes == 15
+    assert decision.used_coarser_fallback
+
+
+def test_coarser_fallback_cannot_bypass_the_buffered_stop_distance_cap():
+    fine = candles(1)
+    fine.pop(-4)
+    decision = refine(
+        {15: candles(15, high=106.35), 5: candles(5, high=106.35), 1: fine}
+    )
+    assert decision.protection is None
+    assert decision.required_interval_minutes is None
+
+
+def test_broken_coarser_swing_cannot_be_used_as_a_gap_fallback():
+    coarse = wide_candles(5)
+    coarse[-1][2] = 103
+    fine = candles(1)
+    fine.pop(-4)
+    # No valid 15m stop; the latest 5m peak was breached by an unconfirmed bar.
+    decision = refine({15: candles(15, high=106.35), 5: coarse, 1: fine})
+    assert decision.protection is None
+
+
+def test_missing_coarse_history_cannot_be_replaced_by_a_trustworthy_finer_frame():
+    decision = refine({15: [], 5: candles(5), 1: candles(1)})
+    assert decision.protection is None
+
+
+def test_one_small_price_gap_does_not_make_an_otherwise_continuous_history_unusable():
+    rows = candles(1)
+    rows[1][1:5] = [value + 0.31 for value in rows[1][1:5]]
+    assert resolve(rows, interval=1) is not None
