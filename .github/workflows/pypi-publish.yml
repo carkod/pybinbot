@@ -5,6 +5,9 @@ on:
   workflow_dispatch:
 
 jobs:
+  checks:
+    uses: ./.github/workflows/pr-checks.yml
+
   detect-version-bump:
     runs-on: ubuntu-latest
     outputs:
@@ -40,7 +43,7 @@ jobs:
           fi
 
   build-and-publish:
-    needs: detect-version-bump
+    needs: [checks, detect-version-bump]
     if: needs.detect-version-bump.outputs.changed == 'true'
     runs-on: ubuntu-latest
     permissions:

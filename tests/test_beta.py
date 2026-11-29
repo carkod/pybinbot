@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from pybinbot.shared import beta
+from pybinbot.strategy import beta
 
 # From the illustrative example: the token consistently moves 1.5x BTC.
 BTC_RETURNS = [0.01, -0.02, 0.02, -0.01]
