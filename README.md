@@ -107,3 +107,39 @@ make tag
 
 
 For further commands take a look at the `Makefile` such as testing `make test`
+
+## Strategy calculations
+
+Reusable pattern detection, signal gates and strategy risk calculations live in
+`pybinbot.strategy`:
+
+- `price_crossings`: six-hour candle-range and gap crossings for chop gates.
+- `swing_protection`: recent confirmed swings for bounded protective prices.
+- `beta`: rolling and latest return beta against BTC.
+- `breadth`: breadth-momentum reversals and BTC-trend confirmation.
+
+Import directly from the relevant module, for example:
+
+```python
+from pybinbot.strategy.beta import rolling_beta
+from pybinbot.strategy.price_crossings import price_crossings_six_hours
+from pybinbot.strategy.swing_protection import recent_swing_protection
+```
+
+The published `pybinbot.shared.beta`, `pybinbot.shared.breadth` and
+`pybinbot.shared.price_crossings` paths remain as import aliases. Existing
+package-level beta and breadth exports also remain available. General candle
+processing, indicators, timestamps, exchange types and delivery utilities remain
+in `pybinbot.shared`. New reusable strategy calculations belong in
+`pybinbot.strategy`.
+
+## Recent swing protection
+
+`pybinbot.strategy.swing_protection.recent_swing_protection` evaluates the latest
+confirmed, unbroken swing on completed 15m, 5m or 1m candles. Callers descend in
+that order when a candidate is unsuitable. The maximum search window is three
+hours, optionally narrowed to one hour or to the start of the current setup.
+The selector rejects swing candles wider than 3% and stop distances over 2.5%
+after the buffer and outward tick rounding. It never clips a distant swing or
+searches older swings to force a result. Entry callers skip when all timeframes
+fail; live callers retain existing protection and only apply tighter stops.

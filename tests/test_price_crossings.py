@@ -1,7 +1,7 @@
 import pytest
 from pandas import DataFrame
 
-from pybinbot.shared.price_crossings import price_crossings_six_hours
+from pybinbot.strategy.price_crossings import price_crossings_six_hours
 
 INTERVAL_MS = 15 * 60 * 1000
 NOW_MS = 1_800_000_000_000 // INTERVAL_MS * INTERVAL_MS + 30_000

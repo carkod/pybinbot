@@ -2,6 +2,7 @@
 packages = [
     "pybinbot",
     "pybinbot.shared",
+    "pybinbot.strategy",
     "pybinbot.models",
     "pybinbot.apis",
     "pybinbot.apis.binance",
@@ -22,7 +23,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pybinbot"
-version = "2.1.7"
+version = "2.1.8"
 description = "Utility functions for the binbot project."
 authors = [
     { name="Carlos Wu", email="carkodw@gmail.com" }
