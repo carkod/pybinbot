@@ -171,10 +171,22 @@ def recent_swing_protection(
         return None
     timestamp, _opening, high, low, _close = rows[swing_index]
     swing_price = high if short else low
-    if any(
-        row[value_column] >= swing_price if short else row[value_column] <= swing_price
-        for row in rows[swing_index + 1 :]
-    ):
+    if reference_price >= swing_price if short else reference_price <= swing_price:
+        return None
+    # A forming candle cannot confirm a swing, but its wick can break one.
+    # Check the raw input as well as the reference so a recovered price or a
+    # wide buffer cannot conceal that the confirmed structure was reclaimed.
+    try:
+        for candle in candles:
+            candle_time = float(candle[0])
+            if not timestamp < candle_time <= now_ms:
+                continue
+            extreme = float(candle[value_column])
+            if not isfinite(extreme) or extreme <= 0:
+                return None
+            if extreme >= swing_price if short else extreme <= swing_price:
+                return None
+    except IndexError, TypeError, ValueError, OverflowError:
         return None
     candle_range = (Decimal(str(high)) / Decimal(str(low)) - 1) * 100
     if max_candle_range_pct is not None and candle_range > Decimal(

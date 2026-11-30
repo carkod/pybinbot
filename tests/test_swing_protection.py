@@ -154,6 +154,71 @@ def test_latest_unconfirmed_break_invalidates_the_old_peak():
     assert resolve(rows) is None
 
 
+@pytest.mark.parametrize("position", [Position.short, Position.long])
+@pytest.mark.parametrize("reference", [102.0, 102.5])
+def test_buffer_cannot_make_a_reclaimed_swing_valid(position, reference):
+    rows = candles()
+    if position == Position.long:
+        rows = [
+            [t, 200 - o, 200 - low, 200 - high, 200 - c, v, end]
+            for t, o, high, low, c, v, end in rows
+        ]
+        reference = 200 - reference
+    assert (
+        recent_swing_protection(
+            rows,
+            position=position,
+            reference_price=reference,
+            now_ms=NOW_MS,
+            interval_minutes=15,
+            price_precision=4,
+            buffer_pct=2.0,
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize("position", [Position.short, Position.long])
+@pytest.mark.parametrize(
+    "forming_high,valid", [(101.9, True), (102.0, False), (102.1, False)]
+)
+def test_forming_wick_can_break_a_swing_even_after_price_recovers(
+    position, forming_high, valid
+):
+    rows = candles()
+    rows.append([NOW_MS, 100, forming_high, 99.8, 100, 10, NOW_MS + 900_000 - 1])
+    if position == Position.long:
+        rows = [
+            [t, 200 - o, 200 - low, 200 - high, 200 - c, v, end]
+            for t, o, high, low, c, v, end in rows
+        ]
+    assert (resolve(rows, position=position) is not None) is valid
+
+
+@pytest.mark.parametrize("position", [Position.short, Position.long])
+def test_refinement_cannot_use_a_reclaimed_finer_swing(position):
+    history = {15: candles(15, high=106.35), 5: candles(5), 1: candles(1)}
+    reference = 102.5
+    if position == Position.long:
+        history = {
+            interval: [
+                [t, 200 - o, 200 - low, 200 - high, 200 - c, v, end]
+                for t, o, high, low, c, v, end in rows
+            ]
+            for interval, rows in history.items()
+        }
+        reference = 200 - reference
+    decision = refine_swing_protection(
+        history,
+        position=position,
+        reference_price=reference,
+        now_ms=NOW_MS,
+        price_precision=4,
+        buffer_pct=2.0,
+    )
+    assert decision.protection is None
+
+
 def test_latest_wide_swing_does_not_fall_back_to_an_arbitrary_older_peak():
     rows = candles(high=106.35)
     rows[3][2] = 101
