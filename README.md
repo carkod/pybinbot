@@ -139,6 +139,9 @@ in `pybinbot.shared`. New reusable strategy calculations belong in
 confirmed, unbroken swing on completed 15m, 5m or 1m candles. Callers descend in
 that order when a candidate is unsuitable. The maximum search window is three
 hours, optionally narrowed to one hour or to the start of the current setup.
+The reference price must remain on the protected side of the unbuffered swing.
+A forming candle cannot confirm a swing, but a wick touching or crossing the
+swing invalidates it even when the current price subsequently recovers.
 The selector rejects swing candles wider than 3% and stop distances over 2.5%
 after the buffer and outward tick rounding. It never clips a distant swing or
 searches older swings to force a result. Entry callers skip when all timeframes
