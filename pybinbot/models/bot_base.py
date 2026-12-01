@@ -15,6 +15,8 @@ from pybinbot.shared.enums import (
 from pybinbot.shared.timestamps import timestamp, ts_to_humandate
 from pybinbot.shared.types import Amount
 
+DEFAULT_ENTRY_EXPIRY_MS = 15 * 60 * 1000
+
 
 class RecoveryParams(BaseModel):
     reversal_path: Literal["source", "recovery"] = "source"
@@ -50,10 +52,10 @@ class BotBase(BaseModel):
     entry_mode: EntryMode = Field(default=EntryMode.immediate, validate_default=True)
     entry_price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     entry_expires_at: float = Field(
-        default_factory=lambda data: data["created_at"] + 6 * 60 * 60 * 1000,
+        default_factory=lambda data: data["created_at"] + DEFAULT_ENTRY_EXPIRY_MS,
         gt=0,
         allow_inf_nan=False,
-        description="Absolute entry deadline in Unix milliseconds; defaults to creation + 6 hours",
+        description="Absolute entry deadline in Unix milliseconds; defaults to creation + 15 minutes",
     )
     dynamic_trailing: bool = Field(default=False)
     dynamic_position_sizing: bool = Field(default=False)
@@ -121,7 +123,11 @@ class BotBase(BaseModel):
     @field_validator("entry_expires_at", mode="before")
     @classmethod
     def default_entry_expiry(cls, value, info: ValidationInfo):
-        return info.data["created_at"] + 6 * 60 * 60 * 1000 if value is None else value
+        return (
+            info.data["created_at"] + DEFAULT_ENTRY_EXPIRY_MS
+            if value is None
+            else value
+        )
 
     @model_validator(mode="after")
     def validate_conditional_entry(self):

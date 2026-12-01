@@ -8,10 +8,12 @@ from pybinbot import BotBase, EntryMode, MarketType
     "overrides",
     [{}, {"entry_mode": None, "entry_expires_at": None, "entry_price": None}],
 )
-def test_omitted_or_null_entry_fields_default_to_immediate_and_six_hours(overrides):
+def test_omitted_or_null_entry_fields_default_to_immediate_and_fifteen_minutes(
+    overrides,
+):
     bot = BotBase(pair="XBTUSDTM", created_at=1000, **overrides)
     assert bot.entry_mode == EntryMode.immediate
-    assert bot.entry_expires_at == 21_601_000
+    assert bot.entry_expires_at == 901_000
     assert bot.entry_price is None
     assert bot.model_dump(mode="json")["entry_price"] is None
 
