@@ -528,6 +528,46 @@ class TestBotRouteResponses:
         assert captured["method"] == "DELETE"
         assert captured["json"] == {"ids": ["bot-1", "bot-2"]}
 
+    def test_get_bot_reads_one_bot_by_id(self) -> None:
+        api_class = load_binbot_api_class()
+        api = object.__new__(api_class)
+        api.bb_bot_url = "https://example.com/bot"
+        captured: dict = {}
+
+        def fake_request(**kwargs):
+            captured.update(kwargs)
+            return {"message": "Successfully found one bot.", "data": {"pair": "X"}}
+
+        api.request = fake_request
+
+        result = api.get_bot("bot-1")
+
+        assert isinstance(result, _BotModel)
+        assert result.pair == "X"
+        assert captured == {"url": "https://example.com/bot/bot-1"}
+
+    def test_edit_bot_puts_the_full_payload_to_the_bot_url(self) -> None:
+        api_class = load_binbot_api_class()
+        api = object.__new__(api_class)
+        api.bb_bot_url = "https://example.com/bot"
+        captured: dict = {}
+
+        def fake_request(**kwargs):
+            captured.update(kwargs)
+            return {"message": "Successfully edited bot.", "data": {"pair": "X"}}
+
+        api.request = fake_request
+        payload = {"pair": "X", "stop_loss": 2.5, "trailing_deviation": 1.5}
+
+        result = api.edit_bot("bot-1", payload)
+
+        assert isinstance(result, _BotResponse)
+        assert result.message == "Successfully edited bot."
+        assert result.error == 0
+        assert captured["url"] == "https://example.com/bot/bot-1"
+        assert captured["method"] == "PUT"
+        assert captured["json"] == payload
+
 
 class TestCalculateGridLevels:
     def test_posts_payload_to_grid_calculate_endpoint(self) -> None:

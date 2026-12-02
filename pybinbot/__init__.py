@@ -121,6 +121,7 @@ from pybinbot.models.signals import (
 )
 from pybinbot.models.symbol import SymbolModel
 from pybinbot.models.cvd import CvdAggregateResponse, CvdPoint, CvdSymbolResponse
+from pybinbot.models.futures_market import FuturesMarketSnapshot, MarketObservation
 from pybinbot.models.fastest_movers import (
     FastestMoverEntry,
     FastestMoversResponse,
@@ -224,6 +225,8 @@ __all__ = [
     "CvdPoint",
     "CvdAggregateResponse",
     "CvdSymbolResponse",
+    "FuturesMarketSnapshot",
+    "MarketObservation",
     "AutotradeSettings",
     "AutotradeSettingsResponse",
     "AutotradeSettingsSchema",
