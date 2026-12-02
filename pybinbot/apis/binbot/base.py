@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 from dateutil.parser import parse
 from pybinbot.models.cvd import CvdAggregateResponse, CvdSymbolResponse
 from pybinbot.models.fastest_movers import FastestMoversResponse, FastestMoversSnapshot
+from pybinbot.models.futures_market import FuturesMarketSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,7 @@ class BinbotApi:
         self.bb_timeseries_url = f"{bb_base_url}/charts/timeseries"
         self.bb_market_breadth_url = f"{bb_base_url}/charts/market-breadth"
         self.bb_cvd_symbol_url = f"{bb_base_url}/charts/cvd-symbol"
+        self.bb_futures_market_url = f"{bb_base_url}/charts/futures-market"
         self.bb_cvd_aggregate_url = f"{bb_base_url}/charts/cvd-aggregate"
         self.bb_gainers_losers_series_url = (
             f"{bb_base_url}/charts/gainers-losers-series"
@@ -283,6 +285,24 @@ class BinbotApi:
     def get_bot_by_symbol(self, symbol: str) -> BotModel | None:
         response = self.request(url=f"{self.bb_bot_url}/symbol/{symbol}")
         return self._bot_model(response["data"])
+
+    def get_bot(self, bot_id: str) -> BotModel:
+        response = self.request(url=f"{self.bb_bot_url}/{bot_id}")
+        return BotModel.model_validate(response["data"])
+
+    def get_futures_market(self, symbol: str) -> FuturesMarketSnapshot:
+        """Read live contract, book, trades and candles for one futures symbol.
+
+        The endpoint returns a bare snapshot, not a StandardResponse envelope.
+        Each source carries its own fetch time or error. Assembling every
+        source can take tens of seconds, hence the longer read timeout.
+        """
+        response = self.request(
+            url=self.bb_futures_market_url,
+            params={"symbol": symbol.upper()},
+            timeout=(5, 90),
+        )
+        return FuturesMarketSnapshot.model_validate(response)
 
     async def get_market_breadth(self, size: int = 400) -> MarketBreadthSeries | None:
         """
@@ -544,6 +564,20 @@ class BinbotApi:
 
     def create_bot(self, data: dict) -> BotResponse:
         response = self.request(url=self.bb_bot_url, method="POST", json=data)
+        return BotResponse.model_validate(response)
+
+    def edit_bot(self, bot_id: str, data: dict) -> BotResponse:
+        """Save bot fields with PUT /bot/{id}.
+
+        This only stores the bot. For an active bot, the new parameters reach
+        the exchange after activate_bot recalculates its protection, which is
+        the terminal's "Update deal" flow. Binbot rejects invalid edits with
+        HTTP 422, raised here as BinbotErrors. activate_bot can instead fail
+        with HTTP 200 and error=1, so callers must check BotResponse.error.
+        """
+        response = self.request(
+            url=f"{self.bb_bot_url}/{bot_id}", method="PUT", json=data
+        )
         return BotResponse.model_validate(response)
 
     def activate_bot(self, bot_id: str) -> BotResponse:
