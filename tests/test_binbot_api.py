@@ -9,7 +9,11 @@ from unittest.mock import patch
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from pybinbot.models.bot import BotModel, BotResponse as ProductionBotResponse
+from pybinbot.models.bot import (
+    BotModel,
+    BotListResponse,
+    BotResponse as ProductionBotResponse,
+)
 from pybinbot.models.signals import SignalCreate, SignalModel, SignalResponse
 from pybinbot.shared.enums import ExchangeId
 
@@ -183,6 +187,7 @@ def load_binbot_api_class():
 
     bot_stub = types.ModuleType("pybinbot.models.bot")
     bot_stub.BotModel = _BotModel
+    bot_stub.BotListResponse = BotListResponse
     bot_stub.BotResponse = _BotResponse
     bot_stub.ErrorsRequestBody = _ErrorsRequestBody
     bot_stub.BulkDeleteRequest = _BulkDeleteRequest
