@@ -77,6 +77,19 @@ rate-limit retries and optional spacing configured at initialization. Both use
 HTML formatting and disable link previews. Delivery does not persist messages.
 The Telegram library is installed as a dependency of pybinbot.
 
+Use `await send_message(message, reply_markup=..., reply_to_message_id=...)`
+when the caller needs Telegram's delivered `Message` (including `message_id`) or
+must handle delivery errors itself. It shares HTML formatting, preview settings,
+spacing and `expires_at` deadlines with `send`, but raises failures and does not
+retry rate limits unless `retry_on_rate_limit=True`. Timed-out sends are never
+retried because delivery may already have succeeded.
+
+Pass `bot=existing_bot` and an explicit `chat_id` to reuse an initialized client;
+the caller remains responsible for its initialization and shutdown. An explicit
+`token` overrides environment configuration, including for dedicated agent bots.
+Delivery does not receive callbacks, persist approvals or authorize updates;
+those remain application responsibilities.
+
 
 ## Publishing
 

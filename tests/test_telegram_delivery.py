@@ -1,9 +1,10 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from telegram.error import RetryAfter
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from telegram.error import BadRequest, RetryAfter, TimedOut
 
 from pybinbot.shared.telegram_delivery import TelegramDelivery
 
@@ -147,3 +148,111 @@ async def test_delivery_deadline_cancels_a_stalled_request():
             is False
         )
         assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_message_delivery_reuses_the_callers_bot_and_returns_its_receipt(
+    monkeypatch,
+):
+    monkeypatch.setenv("TELEGRAM_BOT_KEY", "signal-token")
+    sent = Mock(spec=Message, message_id=42)
+    client = Mock(
+        spec=Bot,
+        token="agent-token",
+        send_message=AsyncMock(return_value=sent),
+        initialize=AsyncMock(),
+        shutdown=AsyncMock(),
+    )
+    buttons = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("Approve", callback_data="approve:42")]]
+    )
+    with patch("pybinbot.shared.telegram_delivery.Bot") as constructor:
+        delivery = TelegramDelivery(bot=client, chat_id=123)
+        receipt = await delivery.send_message(
+            '<b>Proposal</b> <a href="https://example.com">Dashboard</a> ratio <= 1',
+            reply_markup=buttons,
+            reply_to_message_id=17,
+        )
+    assert delivery.token == "agent-token"
+    assert receipt is sent
+    assert receipt.message_id == 42
+    constructor.assert_not_called()
+    client.initialize.assert_not_awaited()
+    client.shutdown.assert_not_awaited()
+    client.send_message.assert_awaited_once()
+    kwargs = client.send_message.await_args.kwargs
+    assert kwargs["chat_id"] == 123
+    assert kwargs["reply_markup"] is buttons
+    assert kwargs["reply_to_message_id"] == 17
+    assert kwargs["text"] == (
+        '<b>Proposal</b> <a href="https://example.com">Dashboard</a> ratio &lt;= 1'
+    )
+    assert kwargs["parse_mode"] == "HTML"
+    assert kwargs["link_preview_options"].is_disabled is True
+
+
+def test_explicit_agent_token_overrides_the_signal_bot_environment(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_KEY", "signal-token")
+    with patch("pybinbot.shared.telegram_delivery.Bot") as constructor:
+        delivery = TelegramDelivery(token="agent-token", chat_id=123)
+    constructor.assert_called_once_with(token="agent-token")
+    assert delivery.token == "agent-token"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [RetryAfter(60), TimedOut(), BadRequest("rejected")])
+async def test_message_delivery_propagates_failures_without_retrying(error):
+    client = Mock(
+        spec=Bot, token="agent-token", send_message=AsyncMock(side_effect=error)
+    )
+    delivery = TelegramDelivery(bot=client, chat_id=123)
+    with pytest.raises(type(error)) as caught:
+        await delivery.send_message("Proposal")
+    assert caught.value is error
+    client.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_retry_stays_within_the_message_delivery_deadline():
+    client = Mock(
+        spec=Bot,
+        token="agent-token",
+        send_message=AsyncMock(side_effect=RetryAfter(60)),
+    )
+    delivery = TelegramDelivery(bot=client, chat_id=123)
+    with pytest.raises(TimeoutError):
+        await delivery.send_message(
+            "Proposal",
+            expires_at=datetime.now(UTC) + timedelta(milliseconds=20),
+            retry_on_rate_limit=True,
+        )
+    client.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_delivery_cancellation_reaches_the_callers_task():
+    client = Mock(
+        spec=Bot,
+        token="agent-token",
+        send_message=AsyncMock(side_effect=asyncio.CancelledError),
+    )
+    delivery = TelegramDelivery(bot=client, chat_id=123)
+    with pytest.raises(asyncio.CancelledError):
+        await delivery.send("Signal")
+    client.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_boolean_delivery_reports_failure_without_logging_credentials(caplog):
+    caplog.set_level("WARNING")
+    client = Mock(
+        spec=Bot,
+        token="agent-token",
+        send_message=AsyncMock(
+            side_effect=BadRequest("https://api.telegram.org/agent-token")
+        ),
+    )
+    delivery = TelegramDelivery(bot=client, chat_id=123)
+    assert await delivery.send("Signal") is False
+    assert "BadRequest" in caplog.text
+    assert "agent-token" not in caplog.text

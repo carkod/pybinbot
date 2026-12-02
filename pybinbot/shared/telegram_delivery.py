@@ -9,7 +9,7 @@ import time
 
 from dotenv import find_dotenv, load_dotenv
 from requests import post
-from telegram import Bot, LinkPreviewOptions
+from telegram import Bot, InlineKeyboardMarkup, LinkPreviewOptions, Message
 from telegram.constants import ParseMode
 from telegram.error import RetryAfter, TimedOut
 from telegram.helpers import escape
@@ -21,15 +21,21 @@ class TelegramDelivery:
     def __init__(
         self,
         token: str | None = None,
-        chat_id: str | None = None,
+        chat_id: str | int | None = None,
         *,
+        bot: Bot | None = None,
         min_send_interval_seconds: float = 0,
         retry_after_pad_seconds: float = 2,
     ) -> None:
-        load_dotenv(find_dotenv(usecwd=True))
+        if token is None and bot is not None:
+            token = bot.token
+        if token is None or chat_id is None:
+            load_dotenv(find_dotenv(usecwd=True))
         self.token = os.getenv("TELEGRAM_BOT_KEY", "") if token is None else token
         self.chat_id = os.getenv("TELEGRAM_USER_ID", "") if chat_id is None else chat_id
-        self.bot = Bot(token=self.token) if self.token else None
+        self.bot = bot
+        if self.bot is None and self.token:
+            self.bot = Bot(token=self.token)
         self._send_lock = asyncio.Lock()
         self._min_send_interval_seconds = min_send_interval_seconds
         self._retry_after_pad_seconds = retry_after_pad_seconds
@@ -93,54 +99,76 @@ class TelegramDelivery:
         """Deliver within an optional deadline, including time spent waiting to send."""
         if not self.token or not self.chat_id or self.bot is None:
             return False
-        remaining = expires_at.timestamp() - time.time() if expires_at else None
-        if remaining is not None and remaining <= 0:
-            return False
         try:
-            async with asyncio.timeout(remaining):
-                async with self._send_lock:
-                    while True:
-                        await self._sleep_for_send_interval()
-                        if (
-                            expires_at is not None
-                            and time.time() >= expires_at.timestamp()
-                        ):
-                            return False
-                        try:
-                            await self.bot.send_message(
-                                self.chat_id,
-                                text=self._sanitize_html(message),
-                                parse_mode=ParseMode.HTML,
-                                link_preview_options=LinkPreviewOptions(
-                                    is_disabled=True
-                                ),
-                            )
-                            self._last_send_at = time.monotonic()
-                            return True
-                        except RetryAfter as e:
-                            if not retry_on_rate_limit:
-                                logging.warning(
-                                    "Telegram rate limited; skipping one-shot alert"
-                                )
-                                return False
-                            retry_after = self._retry_after_seconds(e)
-                            sleep_seconds = retry_after + self._retry_after_pad_seconds
-                            logging.warning(
-                                "Telegram flood control active; retrying message in %.1f seconds",
-                                sleep_seconds,
-                            )
-                            await asyncio.sleep(sleep_seconds)
-                        except TimedOut:
-                            logging.warning("Telegram message timed out; skipping")
-                            return False
-                        except Exception as exc:
-                            logging.warning(
-                                "Telegram delivery failed (%s)", type(exc).__name__
-                            )
-                            return False
+            await self.send_message(
+                message,
+                expires_at=expires_at,
+                retry_on_rate_limit=retry_on_rate_limit,
+            )
+            return True
+        except RetryAfter:
+            logging.warning("Telegram rate limited; skipping one-shot alert")
+            return False
+        except TimedOut:
+            logging.warning("Telegram message timed out; skipping")
+            return False
         except TimeoutError:
             logging.info("Telegram alert expired before delivery completed; skipping")
             return False
+        except Exception as exc:
+            logging.warning("Telegram delivery failed (%s)", type(exc).__name__)
+            return False
+
+    async def send_message(
+        self,
+        message: str,
+        *,
+        reply_markup: InlineKeyboardMarkup | None = None,
+        reply_to_message_id: int | None = None,
+        expires_at: datetime | None = None,
+        retry_on_rate_limit: bool = False,
+    ) -> Message:
+        """Return the delivered message or raise; the caller owns an injected bot.
+
+        A deadline includes queueing, pacing and network time. Only rate-limit
+        rejections may be retried, when explicitly enabled; ambiguous failures
+        such as a timed-out send are never retried.
+        """
+        if not self.chat_id or self.bot is None:
+            raise ValueError("Telegram delivery requires a bot and destination chat")
+        remaining = expires_at.timestamp() - time.time() if expires_at else None
+        if remaining is not None and remaining <= 0:
+            raise TimeoutError("Telegram message expired before delivery")
+        async with asyncio.timeout(remaining):
+            async with self._send_lock:
+                while True:
+                    await self._sleep_for_send_interval()
+                    if expires_at is not None and time.time() >= expires_at.timestamp():
+                        raise TimeoutError("Telegram message expired before delivery")
+                    try:
+                        sent = await self.bot.send_message(
+                            chat_id=self.chat_id,
+                            text=self._sanitize_html(message),
+                            parse_mode=ParseMode.HTML,
+                            link_preview_options=LinkPreviewOptions(is_disabled=True),
+                            reply_markup=reply_markup,
+                            reply_to_message_id=reply_to_message_id,
+                        )
+                    except RetryAfter as error:
+                        if not retry_on_rate_limit:
+                            raise
+                        sleep_seconds = (
+                            self._retry_after_seconds(error)
+                            + self._retry_after_pad_seconds
+                        )
+                        logging.warning(
+                            "Telegram flood control active; retrying message in %.1f seconds",
+                            sleep_seconds,
+                        )
+                        await asyncio.sleep(sleep_seconds)
+                    else:
+                        self._last_send_at = time.monotonic()
+                        return sent
 
     def send_once(self, message: str) -> bool:
         """Attempt an ephemeral synchronous delivery, without retries or cooldowns."""
