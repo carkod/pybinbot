@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.15"
 resolution-markers = [
     "sys_platform == 'win32'",
@@ -501,7 +501,7 @@ wheels = [
 
 [[package]]
 name = "pybinbot"
-version = "2.2.1"
+version = "2.2.2"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
