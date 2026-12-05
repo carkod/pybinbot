@@ -192,3 +192,21 @@ def test_invalid_signal_rows_cannot_be_returned_as_typed_signals(api):
     api.request.return_value = {"message": "Signals found", "data": [{"id": 1}]}
     with pytest.raises(ValidationError):
         api.get_signals()
+
+
+@pytest.mark.parametrize(
+    "active,params",
+    [(None, None), (True, {"active": "true"}), (False, {"active": "false"})],
+)
+def test_get_symbols_filters_by_active_only_when_asked(api, active, params):
+    api.request.return_value = {
+        "message": "Successfully retrieved active symbols",
+        "data": [{"id": "SOLUSDTM", "exchange_id": "kucoin", "active": True}],
+    }
+
+    symbols = api.get_symbols() if active is None else api.get_symbols(active=active)
+
+    assert [symbol.id for symbol in symbols] == ["SOLUSDTM"]
+    api.request.assert_called_once_with(
+        url="https://production.example/symbols", params=params
+    )
