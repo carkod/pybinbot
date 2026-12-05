@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from typing import Any
+from uuid import UUID
 from aiohttp import ClientSession
 from requests import Session
 from pybinbot import (
@@ -31,6 +32,12 @@ from dateutil.parser import parse
 from pybinbot.models.cvd import CvdAggregateResponse, CvdSymbolResponse
 from pybinbot.models.fastest_movers import FastestMoversResponse, FastestMoversSnapshot
 from pybinbot.models.futures_market import FuturesMarketSnapshot
+from pybinbot.models.bot import BotListResponse
+from pybinbot.models.signals import SignalListRecord, SignalListResponse
+from pybinbot.apis.binbot.exceptions import BinbotErrors
+from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
+    GetPositionDetailsResp,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +87,7 @@ class BinbotApi:
         self.bb_market_breadth_url = f"{bb_base_url}/charts/market-breadth"
         self.bb_cvd_symbol_url = f"{bb_base_url}/charts/cvd-symbol"
         self.bb_futures_market_url = f"{bb_base_url}/charts/futures-market"
+        self.bb_futures_position_url = f"{bb_base_url}/order/kucoin/futures/position"
         self.bb_cvd_aggregate_url = f"{bb_base_url}/charts/cvd-aggregate"
         self.bb_gainers_losers_series_url = (
             f"{bb_base_url}/charts/gainers-losers-series"
@@ -289,6 +297,91 @@ class BinbotApi:
     def get_bot(self, bot_id: str) -> BotModel:
         response = self.request(url=f"{self.bb_bot_url}/{bot_id}")
         return BotModel.model_validate(response["data"])
+
+    def get_bots(
+        self,
+        *,
+        status: Status | None = None,
+        include_closed: bool = False,
+        start_date: int | None = None,
+        end_date: int | None = None,
+        bot_name: str | None = None,
+        page_size: int = 200,
+    ) -> list[BotModel]:
+        """Return all matching bots, paging through the API and deduplicating UUIDs."""
+        if page_size <= 0:
+            raise ValueError("page_size must be positive")
+        filters = {
+            "include_closed": include_closed,
+            "status": status.value if status is not None else None,
+            "start_date": start_date,
+            "end_date": end_date,
+            "bot_name": bot_name,
+        }
+        params = {key: value for key, value in filters.items() if value is not None}
+        bots: dict[UUID, BotModel] = {}
+        offset = 0
+        while True:
+            payload = self.request(
+                url=self.bb_bot_url,
+                params={**params, "limit": page_size, "offset": offset},
+                timeout=(5, 30),
+            )
+            response = BotListResponse.model_validate(payload)
+            if response.error:
+                raise BinbotErrors(response.message, response.error)
+            bots.update((bot.id, bot) for bot in response.data)
+            if len(response.data) < page_size:
+                return list(bots.values())
+            offset += len(response.data)
+
+    def get_futures_position(self, symbol: str) -> GetPositionDetailsResp:
+        """Read the live KuCoin futures position through binbot's authenticated proxy."""
+        response = self.request(
+            url=f"{self.bb_futures_position_url}/{symbol.upper()}",
+            timeout=(5, 30),
+        )
+        if response.get("error"):
+            raise BinbotErrors(response["message"], response["error"])
+        return GetPositionDetailsResp.model_validate(response["data"])
+
+    def get_signals(
+        self,
+        *,
+        symbol: str | None = None,
+        algorithm_name: str | None = None,
+        current_regime: str | None = None,
+        autotrade: bool | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        limit: int = 100,
+        offset: int = 0,
+        include_payload: bool = True,
+    ) -> list[SignalListRecord]:
+        """Read a typed page of stored signals, including optional indicator payloads."""
+        if not 1 <= limit <= 1000 or offset < 0:
+            raise ValueError(
+                "Signals require limit between 1 and 1000 and a nonnegative offset"
+            )
+        filters = {
+            "symbol": symbol.upper() if symbol is not None else None,
+            "algorithm_name": algorithm_name,
+            "current_regime": current_regime,
+            "autotrade": autotrade,
+            "since": since.isoformat() if since is not None else None,
+            "until": until.isoformat() if until is not None else None,
+            "limit": limit,
+            "offset": offset,
+            "include_payload": include_payload,
+        }
+        response = self.request(
+            url=self.bb_signals_url,
+            params={key: value for key, value in filters.items() if value is not None},
+            timeout=(5, 30),
+        )
+        if response.get("error"):
+            raise BinbotErrors(response["message"], response["error"])
+        return SignalListResponse.model_validate(response).data
 
     def get_futures_market(self, symbol: str) -> FuturesMarketSnapshot:
         """Read live contract, book, trades and candles for one futures symbol.
