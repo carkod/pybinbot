@@ -61,7 +61,6 @@ class BotModel(BotBase):
                 "trailling": "trailing",
                 "trailling_deviation": "trailing_deviation",
                 "trailling_profit": "trailing_profit",
-                "dynamic_trailling": "dynamic_trailing",
             }
             for old, new in renames.items():
                 if old in values and new not in values:
@@ -97,11 +96,10 @@ class BotModel(BotBase):
                     "quote_asset": "USDC",
                     "fiat_order_size": 15,
                     "candlestick_interval": "15m",
-                    "close_condition": "dynamic_trailing",
+                    "close_condition": "timestamp",
                     "cooldown": 0,
                     "created_at": 1702999999.0,
                     "updated_at": 1702999999.0,
-                    "dynamic_trailing": False,
                     "logs": [],
                     "mode": "manual",
                     "name": "Default bot",
