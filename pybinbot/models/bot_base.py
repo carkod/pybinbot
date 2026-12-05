@@ -41,7 +41,7 @@ class BotBase(BaseModel):
     candlestick_interval: BinanceKlineIntervals = Field(
         default=BinanceKlineIntervals.fifteen_minutes
     )
-    close_condition: CloseConditions = Field(default=CloseConditions.dynamic_trailing)
+    close_condition: CloseConditions = Field(default=CloseConditions.timestamp)
     cooldown: int = Field(
         default=0,
         ge=0,
@@ -57,7 +57,6 @@ class BotBase(BaseModel):
         allow_inf_nan=False,
         description="Absolute entry deadline in Unix milliseconds; defaults to creation + 15 minutes",
     )
-    dynamic_trailing: bool = Field(default=False)
     dynamic_position_sizing: bool = Field(default=False)
     logs: list = Field(default=[])
     mode: str = Field(default="manual")
@@ -93,11 +92,10 @@ class BotBase(BaseModel):
                     "quote_asset": "USDC",
                     "fiat_order_size": 15,
                     "candlestick_interval": "15m",
-                    "close_condition": "dynamic_trailing",
+                    "close_condition": "timestamp",
                     "cooldown": 0,
                     "created_at": 1702999999.0,
                     "updated_at": 1702999999.0,
-                    "dynamic_trailing": False,
                     "logs": [],
                     "mode": "manual",
                     "market_type": "SPOT",

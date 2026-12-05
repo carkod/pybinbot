@@ -14,7 +14,6 @@ class DealType(str, Enum):
 
 
 class CloseConditions(str, Enum):
-    dynamic_trailing = "dynamic_trailing"
     # No trailing, standard stop loss
     timestamp = "timestamp"
     # binbot-research param (self.market_trend_reversal)

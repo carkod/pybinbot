@@ -12,7 +12,7 @@ from pybinbot.shared.enums import (
 class AutotradeSettingsSchema(BaseModel):
     id: AutotradeSettingsDocument = AutotradeSettingsDocument.settings
     close_condition: CloseConditions = Field(
-        default=CloseConditions.dynamic_trailing,
+        default=CloseConditions.timestamp,
     )
     autotrade: bool = Field(default=False)
     updated_at: float = Field(default_factory=lambda: time() * 1000)
