@@ -1,10 +1,10 @@
 import hashlib
 import hmac
-from decimal import Decimal
 from random import randrange
 from urllib.parse import urlencode
 from requests import Session, request, HTTPError
 from pybinbot.shared.handlers import handle_binance_errors
+from pybinbot.shared.maths import decimal_places
 from pybinbot.shared.cache import cache
 from pybinbot.apis.binbot.exceptions import IsolateBalanceError
 from pybinbot.models.derivatives import (
@@ -211,26 +211,14 @@ class BinanceApi:
         Decimals needed for Binance price
         @deprecated - use calculate_price_precision
         """
-        precision = -1 * (
-            Decimal(str(self.price_filter_by_symbol(symbol, "tickSize")))
-            .as_tuple()
-            .exponent
-        )
-        price_precision = int(precision)
-        return price_precision
+        return decimal_places(self.price_filter_by_symbol(symbol, "tickSize"))
 
     def _calculate_qty_precision(self, symbol) -> int:
         """
         Decimals needed for Binance quantity
         @deprecated - use calculate_qty_precision
         """
-        precision = -1 * (
-            Decimal(str(self.lot_size_by_symbol(symbol, "stepSize")))
-            .as_tuple()
-            .exponent
-        )
-        qty_precision = int(precision)
-        return qty_precision
+        return decimal_places(self.lot_size_by_symbol(symbol, "stepSize"))
 
     def ticker_24(self, type: str = "FULL", symbol: str | None = None):
         """
