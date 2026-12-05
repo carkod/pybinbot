@@ -29,3 +29,17 @@ def test_symbol_multiplier_defaults_to_one() -> None:
     symbol = SymbolModel(id="BTCUSDT", exchange_id="binance")
 
     assert symbol.multiplier == 1.0
+
+
+def test_exchange_increments_are_optional_until_reingested() -> None:
+    symbol = SymbolModel(id="SOLUSDTM", exchange_id="kucoin")
+
+    assert symbol.tick_size is None and symbol.lot_size is None
+
+
+def test_exchange_increments_keep_non_decimal_ticks_exactly() -> None:
+    symbol = SymbolModel.model_validate(
+        {"id": "SOLUSDTM", "exchange_id": "kucoin", "tick_size": 0.05, "lot_size": 1}
+    )
+
+    assert symbol.tick_size == 0.05 and symbol.lot_size == 1.0

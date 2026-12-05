@@ -54,6 +54,18 @@ class SymbolModel(BaseModel):
         "asset represented by one contract (e.g. KuCoin XBTUSDTM=0.001). "
         "Not meaningful for spot/margin, where it stays 1.0.",
     )
+    tick_size: float | None = Field(
+        default=None,
+        description="Exchange price increment (KuCoin futures tickSize, spot "
+        "priceIncrement). Exact even when it is not a power of ten. None until "
+        "the symbol is re-ingested; fall back to price_precision.",
+    )
+    lot_size: float | None = Field(
+        default=None,
+        description="Exchange quantity increment (KuCoin futures lotSize in "
+        "contracts, spot baseIncrement). None until the symbol is re-ingested; "
+        "fall back to qty_precision.",
+    )
 
     _update_model: ClassVar[type[BaseModel] | None] = None
 
