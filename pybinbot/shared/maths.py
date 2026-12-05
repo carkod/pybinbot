@@ -1,8 +1,9 @@
 import math
 import re
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Context, Decimal
 from datetime import datetime
 from typing import Any, cast
+from warnings import deprecated
 
 from pybinbot.shared.enums import Position
 
@@ -51,31 +52,52 @@ def supress_trailing(value: str | float | int) -> float:
     return float(dec)
 
 
-def round_numbers(value: float | int, decimals=6) -> float | int:
-    decimal_points = 10 ** int(decimals)
+def _quantize_decimals(
+    value: float | int | str, decimals: int, rounding: str
+) -> Decimal:
+    """Round in decimal, never in binary floating point.
+
+    ``math.floor(2.3 * 100) / 100`` returns 2.29, because ``2.3 * 100`` is
+    229.99999999999997 as a float. Decimal(str(...)) starts from the shortest
+    representation of the float (``"2.3"``), so a value already on the grid
+    stays unchanged.
+    """
     number = float(value)
-    result = math.floor(number * decimal_points) / decimal_points
+    if math.isnan(number):
+        raise ValueError("cannot round NaN")
+    if math.isinf(number):
+        raise OverflowError("cannot round an infinite value")
+    exponent = Decimal(1).scaleb(-int(decimals))
+    # Prices and quantities are small, but keep large values exact as well.
+    return Decimal(str(number)).quantize(
+        exponent, rounding=rounding, context=Context(prec=200)
+    )
+
+
+def round_numbers(value: float | int, decimals=6) -> float | int:
+    """Round down (towards negative infinity) to ``decimals`` places.
+
+    Flooring keeps quantities and amounts within what is available.
+    """
+    result = _quantize_decimals(value, decimals, ROUND_FLOOR)
     if decimals == 0:
-        result = int(result)
-    return result
+        return int(result)
+    return float(result)
 
 
 def round_numbers_ceiling(value, decimals=6):
-    decimal_points = 10 ** int(decimals)
-    number = float(value)
-    result = math.ceil(number * decimal_points) / decimal_points
-    if decimals == 0:
-        result = int(result)
-    return float(result)
+    """Round up (towards positive infinity) to ``decimals`` places."""
+    return float(_quantize_decimals(value, decimals, ROUND_CEILING))
 
 
+@deprecated("Use round_numbers, which already rounds down")
 def round_numbers_floor(value, decimals=6):
-    decimal_points = 10 ** int(decimals)
-    number = float(value)
-    result = math.floor(number * decimal_points) / decimal_points
-    if decimals == 0:
-        result = int(result)
-    return float(result)
+    """Deprecated duplicate of ``round_numbers``.
+
+    Kept for existing callers. It always returns a float, including when
+    ``decimals`` is 0, where ``round_numbers`` returns an int.
+    """
+    return float(round_numbers(value, decimals))
 
 
 def resolve_tick_size(tick_size: float | str | None, price_precision: int) -> float:
