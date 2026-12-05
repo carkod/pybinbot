@@ -214,8 +214,14 @@ class BinbotApi:
     def _symbol_models(cls, data: list[dict] | None) -> list[SymbolModel]:
         return [cls._symbol_model(item) for item in (data or [])]
 
-    def get_symbols(self) -> list[SymbolModel]:
-        response = self.request(url=self.bb_symbols)
+    def get_symbols(self, active: bool | None = None) -> list[SymbolModel]:
+        """Read registered symbols.
+
+        ``active=True`` returns only symbols that can take new trades: active
+        and out of cooldown. ``None`` returns every registered symbol.
+        """
+        params = {"active": str(active).lower()} if active is not None else None
+        response = self.request(url=self.bb_symbols, params=params)
         return self._symbol_models(response["data"])
 
     def get_single_symbol(self, symbol: str) -> SymbolModel:
