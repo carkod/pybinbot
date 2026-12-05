@@ -100,6 +100,19 @@ def round_numbers_floor(value, decimals=6):
     return float(round_numbers(value, decimals))
 
 
+def decimal_places(increment: float | str | int) -> int:
+    """Decimal places of an exchange increment such as a tick or lot size.
+
+    The inverse of ``resolve_tick_size``. Trailing zeros are dropped (``"0.010"``
+    has 2 places, not 3) and a whole-number increment has 0, including as a float
+    (``100.0``) or in exponent form (``"1E+1"``).
+    """
+    exponent = Decimal(str(increment)).normalize().as_tuple().exponent
+    if not isinstance(exponent, int):
+        raise ValueError(f"Not a finite increment: {increment!r}")
+    return max(0, -exponent)
+
+
 def resolve_tick_size(tick_size: float | str | None, price_precision: int) -> float:
     """Exchange tick size, or one unit of ``price_precision`` when omitted."""
     if tick_size is None:

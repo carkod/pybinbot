@@ -168,3 +168,44 @@ def test_stop_limit_price_rounds_away_from_stop_on_coarse_ticks():
     assert stop_limit_price(0.02249, Position.long, tick_size=0.00001) == 0.02237
     # 1.005 * 1.063 = 1.068315 rounds up to the next 0.005 tick, never down.
     assert stop_limit_price(1.063, Position.short, tick_size=0.005) == 1.07
+
+
+@pytest.mark.parametrize(
+    "increment,places",
+    [
+        ("0.010", 2),
+        (0.01, 2),
+        (0.0001, 4),
+        (1e-05, 5),
+        ("5E-5", 5),
+        (0.05, 2),
+        ("1", 0),
+        (1, 0),
+        (100.0, 0),
+        ("1E+1", 0),
+    ],
+)
+def test_decimal_places_ignore_trailing_zeros_and_whole_numbers(increment, places):
+    assert maths.decimal_places(increment) == places
+
+
+@pytest.mark.parametrize("places", [0, 1, 2, 5, 8])
+def test_decimal_places_inverts_resolve_tick_size(places):
+    assert maths.decimal_places(maths.resolve_tick_size(None, places)) == places
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), "abc"])
+def test_decimal_places_rejects_non_finite_increments(bad):
+    with pytest.raises((ValueError, ArithmeticError)):
+        maths.decimal_places(bad)
+
+
+def test_binance_precisions_normalise_padded_filters(monkeypatch):
+    from pybinbot.apis.binance.base import BinanceApi
+
+    api = BinanceApi("key", "secret")
+    monkeypatch.setattr(api, "price_filter_by_symbol", lambda *_: "0.01000000")
+    monkeypatch.setattr(api, "lot_size_by_symbol", lambda *_: "1.00000000")
+
+    assert api._calculate_price_precision("BTCUSDT") == 2
+    assert api._calculate_qty_precision("BTCUSDT") == 0
