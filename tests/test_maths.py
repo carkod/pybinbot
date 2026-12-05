@@ -61,9 +61,52 @@ def test_round_numbers_ceiling():
     assert maths.round_numbers_ceiling(3.0001, 0) == 4.0
 
 
-def test_round_numbers_floor():
-    assert maths.round_numbers_floor(3.14159, 2) == 3.14
-    assert maths.round_numbers_floor(3.999, 0) == 3.0
+def test_round_numbers_floor_is_a_deprecated_round_numbers():
+    with pytest.deprecated_call(match="Use round_numbers"):
+        assert maths.round_numbers_floor(3.14159, 2) == 3.14
+    with pytest.deprecated_call():
+        result = maths.round_numbers_floor(3.999, 0)
+    # Existing callers keep receiving a float.
+    assert result == 3.0 and type(result) is float
+
+
+@pytest.mark.parametrize("value", [2.3, 1.15, 0.29, 4.35, 0.07, 1.1, 0.000123])
+@pytest.mark.parametrize(
+    "rounding",
+    [maths.round_numbers, maths.round_numbers_ceiling],
+)
+def test_values_already_on_the_grid_are_unchanged(rounding, value):
+    # Binary floats made 2.3 floor to 2.29 and 1.1 ceil to 1.11.
+    assert rounding(value, 6 if value < 0.001 else 2) == value
+
+
+def test_round_numbers_floors_and_ceiling_rounds_up():
+    assert maths.round_numbers(1.2059, 2) == 1.2
+    assert maths.round_numbers_ceiling(1.2001, 2) == 1.21
+    # Negative values move away from zero for floor, towards zero for ceiling.
+    assert maths.round_numbers(-1.231, 2) == -1.24
+    assert maths.round_numbers_ceiling(-1.239, 2) == -1.23
+
+
+def test_rounding_keeps_return_types():
+    assert maths.round_numbers(3.7, 0) == 3 and type(maths.round_numbers(3.7, 0)) is int
+    assert type(maths.round_numbers(3.7, 2)) is float
+    assert type(maths.round_numbers_ceiling(3.2, 0)) is float
+    assert maths.round_numbers("2.30", 2) == 2.3
+
+
+def test_rounding_handles_large_values_and_negative_decimals():
+    assert maths.round_numbers(1e30, 6) == 1e30
+    assert maths.round_numbers(1234.5, -2) == 1200
+    assert maths.round_numbers_ceiling(1234.5, -2) == 1300.0
+
+
+@pytest.mark.parametrize(
+    "value,error", [(float("nan"), ValueError), (float("inf"), OverflowError)]
+)
+def test_rounding_rejects_non_finite_values(value, error):
+    with pytest.raises(error):
+        maths.round_numbers(value, 2)
 
 
 def test_supress_notation():
