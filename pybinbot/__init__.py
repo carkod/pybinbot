@@ -69,7 +69,12 @@ from pybinbot.shared.handlers import (
     aio_response_handler,
     handle_binbot_errors,
 )
-from pybinbot.models.bot_base import BotBase, RecoveryParams
+from pybinbot.models.bot_base import (
+    NULLABLE_BOT_FIELDS,
+    BotBase,
+    BotUpdate,
+    RecoveryParams,
+)
 from pybinbot.models.bot import (
     AlgoRankingItem,
     BotDataErrorResponse,
@@ -200,6 +205,8 @@ __all__ = [
     "AlgoRankingItem",
     "BotDataErrorResponse",
     "BotBase",
+    "BotUpdate",
+    "NULLABLE_BOT_FIELDS",
     "BotListResponse",
     "BotModel",
     "BotPairsList",

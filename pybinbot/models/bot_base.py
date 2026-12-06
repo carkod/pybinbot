@@ -1,7 +1,13 @@
-from typing import Literal
+from typing import Literal, get_args
 from uuid import UUID
 
-from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from pybinbot.shared.enums import (
     BinanceKlineIntervals,
@@ -167,3 +173,36 @@ class BotBase(BaseModel):
         timestamped_message = f"[{ts_to_humandate(timestamp())}] {message}"
         self.logs.append(timestamped_message)
         return self.logs[-1]
+
+
+# BotBase fields that accept None; for every other field None is an error.
+NULLABLE_BOT_FIELDS = frozenset(
+    name
+    for name, field in BotBase.model_fields.items()
+    if type(None) in get_args(field.annotation)
+)
+
+
+class BotUpdate(BotBase):
+    """A sparse edit of a bot: only the fields you pass are changed.
+
+    It is a BotBase, so every field keeps BotBase's type, limits and validators
+    and cannot drift from it. BotBase fills defaults for what you leave out and
+    Binbot would write them all, resetting the rest of a saved bot; here the
+    defaults exist only on the instance, and `model_fields_set` (used with
+    `exclude_unset`) says which fields were really passed.
+    """
+
+    # The one required BotBase field; an edit need not repeat it.
+    pair: str = ""
+
+    # BotBase checks these across fields, against defaults for anything not
+    # passed. A partial edit has to be judged against the saved bot instead, so
+    # the server runs the real BotBase rules on the merged result.
+    @model_validator(mode="after")
+    def validate_conditional_entry(self):
+        return self
+
+    @model_validator(mode="after")
+    def validate_dynamic_position_sizing(self):
+        return self
