@@ -7,8 +7,10 @@ from pathlib import Path
 from typing import Annotated
 from unittest.mock import patch
 
+import pytest
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
+from pybinbot.models.bot_base import BotBase, BotChanges
 from pybinbot.models.bot import (
     BotModel,
     BotListResponse,
@@ -158,6 +160,8 @@ def load_binbot_api_class():
     pybinbot_stub.Status = Status
     pybinbot_stub.SymbolModel = _SymbolModel
     pybinbot_stub.AutotradeSettingsSchema = _AutotradeSettingsSchema
+    pybinbot_stub.BotBase = BotBase
+    pybinbot_stub.BotChanges = BotChanges
     pybinbot_stub.BotModel = _BotModel
     pybinbot_stub.BotResponse = _BotResponse
     pybinbot_stub.ErrorsRequestBody = _ErrorsRequestBody
@@ -458,7 +462,8 @@ class TestBotRouteResponses:
 
         api.request = fake_request
 
-        result = api.create_bot({"pair": "BTCUSDTM"})
+        with pytest.deprecated_call(match="create_bot with a dict is deprecated"):
+            result = api.create_bot({"pair": "BTCUSDTM"})
 
         assert isinstance(result, _BotResponse)
         assert result.message == "Successfully created one bot."
@@ -564,7 +569,8 @@ class TestBotRouteResponses:
         api.request = fake_request
         payload = {"pair": "X", "stop_loss": 2.5, "trailing_deviation": 1.5}
 
-        result = api.edit_bot("bot-1", payload)
+        with pytest.deprecated_call(match="edit_bot with a dict is deprecated"):
+            result = api.edit_bot("bot-1", payload)
 
         assert isinstance(result, _BotResponse)
         assert result.message == "Successfully edited bot."

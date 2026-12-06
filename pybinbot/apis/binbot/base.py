@@ -1,12 +1,15 @@
 import asyncio
 import logging
-from typing import Any
+import warnings
+from typing import Any, Unpack, overload
 from uuid import UUID
 from aiohttp import ClientSession
 from requests import Session
 from pybinbot import (
     AutotradeSettingsSchema,
     BinanceApi,
+    BotBase,
+    BotChanges,
     BotResponse,
     BotModel,
     BulkDeleteRequest,
@@ -661,12 +664,59 @@ class BinbotApi:
         )
         return GridLadderRecord.model_validate(response["detail"])
 
-    def create_bot(self, data: dict) -> BotResponse:
-        response = self.request(url=self.bb_bot_url, method="POST", json=data)
+    @staticmethod
+    def _bot_payload(bot: BotBase | dict[str, Any], action: str) -> dict[str, Any]:
+        """JSON body for POST /bot or PUT /bot/{id}.
+
+        A BotBase is validated when it is built, and only its own fields are
+        sent: passing a BotModel (which adds id, deal and orders) is fine, since
+        the API takes a BotBase. A plain dict skips that validation and is kept
+        only for existing callers.
+        """
+        if isinstance(bot, dict):
+            warnings.warn(
+                f"{action} with a dict is deprecated; pass a BotBase "
+                "(BotModel.edited() builds a validated one from a saved bot)",
+                DeprecationWarning,
+                stacklevel=3,
+            )
+            return bot
+        return bot.model_dump(mode="json", include=set(BotBase.model_fields))
+
+    def create_bot(self, bot: BotBase | dict[str, Any]) -> BotResponse:
+        """Create a bot with POST /bot from a validated BotBase."""
+        response = self.request(
+            url=self.bb_bot_url,
+            method="POST",
+            json=self._bot_payload(bot, "create_bot"),
+        )
         return BotResponse.model_validate(response)
 
-    def edit_bot(self, bot_id: str, data: dict) -> BotResponse:
-        """Save bot fields with PUT /bot/{id}.
+    @overload
+    def edit_bot(
+        self, bot_id: str | UUID, bot: BotBase | dict[str, Any], /
+    ) -> BotResponse: ...
+
+    @overload
+    def edit_bot(
+        self, bot_id: str | UUID, /, **changes: Unpack[BotChanges]
+    ) -> BotResponse: ...
+
+    def edit_bot(
+        self,
+        bot_id: str | UUID,
+        bot: BotBase | dict[str, Any] | None = None,
+        /,
+        **changes: Any,
+    ) -> BotResponse:
+        """Save a bot with PUT /bot/{id}.
+
+        `edit_bot(bot_id, stop_loss=2.5, trailing=False)` changes only the
+        fields you name. Binbot replaces every field from the body and resets any
+        it is not sent, so this reads the current bot, applies your fields and
+        sends the result; the keywords are checked against BotBase's fields and
+        validated like any BotBase. `edit_bot(bot_id, bot)` instead sends a whole
+        BotBase as given, with no extra read.
 
         This only stores the bot. For an active bot, the new parameters reach
         the exchange after activate_bot recalculates its protection, which is
@@ -674,8 +724,16 @@ class BinbotApi:
         HTTP 422, raised here as BinbotErrors. activate_bot can instead fail
         with HTTP 200 and error=1, so callers must check BotResponse.error.
         """
+        if bot is not None and changes:
+            raise TypeError("Pass either a whole bot or changed fields, not both")
+        if bot is None:
+            if not changes:
+                raise TypeError("edit_bot needs a bot or at least one changed field")
+            bot = self.get_bot(str(bot_id)).edited(**changes)
         response = self.request(
-            url=f"{self.bb_bot_url}/{bot_id}", method="PUT", json=data
+            url=f"{self.bb_bot_url}/{bot_id}",
+            method="PUT",
+            json=self._bot_payload(bot, "edit_bot"),
         )
         return BotResponse.model_validate(response)
 

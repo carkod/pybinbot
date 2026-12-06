@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Literal, TypedDict
 from uuid import UUID
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
@@ -25,6 +25,42 @@ class RecoveryParams(BaseModel):
     stop_loss_pct: float = Field(default=0, ge=0)
     source_bot_id: UUID | None = None
     source_close_order_id: str | None = None
+
+
+class BotChanges(TypedDict, total=False):
+    """Keyword arguments of `BinbotApi.edit_bot`: any editable BotBase field.
+
+    Mirrors BotBase field for field, so editors and type checkers flag a typo
+    or a wrong type before a request is made. A test keeps the two in step.
+    """
+
+    pair: str
+    signal_id: int | None
+    fiat: str
+    quote_asset: QuoteAssets
+    fiat_order_size: float
+    futures_leverage: int
+    candlestick_interval: BinanceKlineIntervals
+    close_condition: CloseConditions
+    cooldown: int
+    created_at: float
+    updated_at: float
+    entry_mode: EntryMode
+    entry_price: float | None
+    entry_expires_at: float
+    dynamic_position_sizing: bool
+    logs: list
+    mode: str
+    market_type: MarketType
+    name: str
+    status: Status
+    stop_loss: float
+    recovery_params: RecoveryParams | None
+    take_profit: float
+    trailing: bool
+    trailing_deviation: float
+    trailing_profit: float
+    position: Position
 
 
 class BotBase(BaseModel):

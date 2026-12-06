@@ -83,6 +83,20 @@ class BotModel(BotBase):
                 )
         return values
 
+    def edited(self, **changes: Any) -> BotBase:
+        """This bot's editable fields with `changes` applied, as a validated BotBase.
+
+        The typed way to build an edit for `BinbotApi.edit_bot`: only fields
+        BotBase defines can change (a typo or a runtime field such as `deal`
+        raises ValueError), and the result is validated like any BotBase, so an
+        invalid value raises before anything is sent.
+        """
+        editable = set(BotBase.model_fields)
+        unknown = sorted(set(changes) - editable)
+        if unknown:
+            raise ValueError(f"Not editable bot fields: {', '.join(unknown)}")
+        return BotBase.model_validate({**self.model_dump(include=editable), **changes})
+
     model_config = {
         "from_attributes": True,
         "use_enum_values": True,
