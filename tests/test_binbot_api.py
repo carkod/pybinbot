@@ -7,8 +7,10 @@ from pathlib import Path
 from typing import Annotated
 from unittest.mock import patch
 
+import pytest
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
+from pybinbot.models.bot_base import NULLABLE_BOT_FIELDS, BotBase, BotUpdate
 from pybinbot.models.bot import (
     BotModel,
     BotListResponse,
@@ -158,6 +160,9 @@ def load_binbot_api_class():
     pybinbot_stub.Status = Status
     pybinbot_stub.SymbolModel = _SymbolModel
     pybinbot_stub.AutotradeSettingsSchema = _AutotradeSettingsSchema
+    pybinbot_stub.BotBase = BotBase
+    pybinbot_stub.BotUpdate = BotUpdate
+    pybinbot_stub.NULLABLE_BOT_FIELDS = NULLABLE_BOT_FIELDS
     pybinbot_stub.BotModel = _BotModel
     pybinbot_stub.BotResponse = _BotResponse
     pybinbot_stub.ErrorsRequestBody = _ErrorsRequestBody
@@ -288,8 +293,6 @@ class TestSubmitBotEventLogs:
 class TestRetiredCollections:
     def test_retired_collection_never_falls_through_to_live_reads(self) -> None:
         from unittest.mock import Mock
-
-        import pytest
 
         api_class = load_binbot_api_class()
         api = object.__new__(api_class)
@@ -458,13 +461,13 @@ class TestBotRouteResponses:
 
         api.request = fake_request
 
-        result = api.create_bot({"pair": "BTCUSDTM"})
+        result = api.create_bot(BotBase(pair="BTCUSDTM"))
 
         assert isinstance(result, _BotResponse)
         assert result.message == "Successfully created one bot."
         assert captured["url"] == "https://example.com/bot"
         assert captured["method"] == "POST"
-        assert captured["json"] == {"pair": "BTCUSDTM"}
+        assert captured["json"] == BotBase(pair="BTCUSDTM").model_dump(mode="json")
 
     def test_activate_bot_validates_bot_response(self) -> None:
         api_class = load_binbot_api_class()
@@ -551,7 +554,7 @@ class TestBotRouteResponses:
         assert result.pair == "X"
         assert captured == {"url": "https://example.com/bot/bot-1"}
 
-    def test_edit_bot_puts_the_full_payload_to_the_bot_url(self) -> None:
+    def test_edit_bot_puts_only_the_named_fields_to_the_bot_url(self) -> None:
         api_class = load_binbot_api_class()
         api = object.__new__(api_class)
         api.bb_bot_url = "https://example.com/bot"
@@ -562,16 +565,15 @@ class TestBotRouteResponses:
             return {"message": "Successfully edited bot.", "data": {"pair": "X"}}
 
         api.request = fake_request
-        payload = {"pair": "X", "stop_loss": 2.5, "trailing_deviation": 1.5}
 
-        result = api.edit_bot("bot-1", payload)
+        result = api.edit_bot("bot-1", stop_loss=2.5, trailing_deviation=1.5)
 
         assert isinstance(result, _BotResponse)
         assert result.message == "Successfully edited bot."
         assert result.error == 0
         assert captured["url"] == "https://example.com/bot/bot-1"
         assert captured["method"] == "PUT"
-        assert captured["json"] == payload
+        assert captured["json"] == {"stop_loss": 2.5, "trailing_deviation": 1.5}
 
 
 class TestCalculateGridLevels:

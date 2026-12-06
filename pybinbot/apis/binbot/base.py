@@ -7,7 +7,10 @@ from requests import Session
 from pybinbot import (
     AutotradeSettingsSchema,
     BinanceApi,
+    BotBase,
     BotResponse,
+    BotUpdate,
+    NULLABLE_BOT_FIELDS,
     BotModel,
     BulkDeleteRequest,
     ExchangeId,
@@ -661,12 +664,19 @@ class BinbotApi:
         )
         return GridLadderRecord.model_validate(response["detail"])
 
-    def create_bot(self, data: dict) -> BotResponse:
-        response = self.request(url=self.bb_bot_url, method="POST", json=data)
+    def create_bot(self, bot: BotBase) -> BotResponse:
+        response = self.request(
+            url=self.bb_bot_url, method="POST", json=bot.model_dump(mode="json")
+        )
         return BotResponse.model_validate(response)
 
-    def edit_bot(self, bot_id: str, data: dict) -> BotResponse:
-        """Save bot fields with PUT /bot/{id}.
+    def edit_bot(self, bot_id: str | UUID, **fields: Any) -> BotResponse:
+        """Change only the named fields of a bot with PUT /bot/{id}.
+
+        `edit_bot(bot_id, stop_loss=2.5, trailing=False)` leaves every other
+        field as saved. The fields are validated as a BotUpdate (an unknown
+        field or a value out of range raises before anything is sent) and only
+        those fields are sent.
 
         This only stores the bot. For an active bot, the new parameters reach
         the exchange after activate_bot recalculates its protection, which is
@@ -674,8 +684,21 @@ class BinbotApi:
         HTTP 422, raised here as BinbotErrors. activate_bot can instead fail
         with HTTP 200 and error=1, so callers must check BotResponse.error.
         """
+        unknown = sorted(set(fields) - set(BotUpdate.model_fields))
+        if unknown:
+            raise TypeError(f"edit_bot got unknown bot fields: {', '.join(unknown)}")
+        nulled = sorted(
+            name
+            for name, value in fields.items()
+            if value is None and name not in NULLABLE_BOT_FIELDS
+        )
+        if nulled:
+            raise ValueError(f"These bot fields cannot be None: {', '.join(nulled)}")
+        update = BotUpdate(**fields)
         response = self.request(
-            url=f"{self.bb_bot_url}/{bot_id}", method="PUT", json=data
+            url=f"{self.bb_bot_url}/{bot_id}",
+            method="PUT",
+            json=update.model_dump(mode="json", exclude_unset=True),
         )
         return BotResponse.model_validate(response)
 
