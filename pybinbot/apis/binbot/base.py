@@ -665,8 +665,17 @@ class BinbotApi:
         return GridLadderRecord.model_validate(response["detail"])
 
     def create_bot(self, bot: BotBase) -> BotResponse:
+        """Create a bot with POST /bot.
+
+        Only the fields you set are sent. Binbot treats a field that is present
+        as an explicit choice, so sending BotBase's defaults would override its
+        own: a futures bot built without `futures_leverage` would be created at
+        1x instead of the symbol's configured leverage.
+        """
         response = self.request(
-            url=self.bb_bot_url, method="POST", json=bot.model_dump(mode="json")
+            url=self.bb_bot_url,
+            method="POST",
+            json=bot.model_dump(mode="json", exclude_unset=True),
         )
         return BotResponse.model_validate(response)
 
