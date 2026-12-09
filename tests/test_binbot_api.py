@@ -467,7 +467,7 @@ class TestBotRouteResponses:
         assert result.message == "Successfully created one bot."
         assert captured["url"] == "https://example.com/bot"
         assert captured["method"] == "POST"
-        assert captured["json"] == BotBase(pair="BTCUSDTM").model_dump(mode="json")
+        assert captured["json"] == {"pair": "BTCUSDTM"}
 
     def test_activate_bot_validates_bot_response(self) -> None:
         api_class = load_binbot_api_class()

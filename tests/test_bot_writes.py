@@ -27,7 +27,7 @@ def api(monkeypatch):
     return client
 
 
-def test_create_bot_posts_the_basebot_as_json(api):
+def test_create_bot_posts_only_the_fields_that_were_set(api):
     bot = BotBase(pair="SOLUSDTM", market_type=MarketType.FUTURES, stop_loss=3.5)
 
     api.create_bot(bot)
@@ -35,8 +35,33 @@ def test_create_bot_posts_the_basebot_as_json(api):
     call = api.request.call_args.kwargs
     assert call["url"] == "https://production.example/bot"
     assert call["method"] == "POST"
-    assert call["json"] == bot.model_dump(mode="json")
-    assert call["json"]["market_type"] == "FUTURES"  # enums are JSON-ready
+    assert call["json"] == {
+        "pair": "SOLUSDTM",
+        "market_type": "FUTURES",  # enums are JSON-ready
+        "stop_loss": 3.5,
+    }
+
+
+def test_create_bot_leaves_leverage_to_binbot_unless_it_was_set(api):
+    """Binbot uses the symbol's leverage only when the field is absent."""
+    api.create_bot(BotBase(pair="SOLUSDTM", market_type=MarketType.FUTURES))
+
+    assert "futures_leverage" not in api.request.call_args.kwargs["json"]
+
+
+@pytest.mark.parametrize("how", ["constructor", "assignment", "validated"])
+def test_an_explicit_1x_leverage_is_sent_however_it_was_set(api, how):
+    if how == "constructor":
+        bot = BotBase(pair="SOLUSDTM", futures_leverage=1)
+    elif how == "assignment":
+        bot = BotBase(pair="SOLUSDTM")
+        bot.futures_leverage = 1
+    else:
+        bot = BotBase.model_validate({"pair": "SOLUSDTM", "futures_leverage": 1})
+
+    api.create_bot(bot)
+
+    assert api.request.call_args.kwargs["json"]["futures_leverage"] == 1
 
 
 @pytest.mark.parametrize("as_uuid", [False, True])
