@@ -32,7 +32,7 @@ from pybinbot import (
 )
 from datetime import datetime, timezone
 from dateutil.parser import parse
-from pybinbot.models.cvd import CvdAggregateResponse, CvdSymbolResponse
+from pybinbot.models.cvd import CvdSymbolResponse
 from pybinbot.models.fastest_movers import FastestMoversResponse, FastestMoversSnapshot
 from pybinbot.models.futures_market import FuturesMarketSnapshot
 from pybinbot.models.bot import BotListResponse
@@ -91,7 +91,6 @@ class BinbotApi:
         self.bb_cvd_symbol_url = f"{bb_base_url}/charts/cvd-symbol"
         self.bb_futures_market_url = f"{bb_base_url}/charts/futures-market"
         self.bb_futures_position_url = f"{bb_base_url}/order/kucoin/futures/position"
-        self.bb_cvd_aggregate_url = f"{bb_base_url}/charts/cvd-aggregate"
         self.bb_gainers_losers_series_url = (
             f"{bb_base_url}/charts/gainers-losers-series"
         )
@@ -449,13 +448,6 @@ class BinbotApi:
             params={"symbol": symbol.upper(), "limit": limit},
         )
         return CvdSymbolResponse.model_validate(response)
-
-    async def get_cvd_aggregate(self, limit: int = 672) -> CvdAggregateResponse:
-        """Read oldest-first 15-minute market CVD with gaps and freshness."""
-        response = await self.fetch(
-            url=self.bb_cvd_aggregate_url, params={"limit": limit}
-        )
-        return CvdAggregateResponse.model_validate(response)
 
     async def create_signal(
         self,

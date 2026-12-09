@@ -17,14 +17,11 @@ class CvdPoint(BaseModel):
     universe_changed: bool
 
 
-class CvdAggregateResponse(BaseModel):
+class CvdSymbolResponse(BaseModel):
     source: str
+    symbol: str
     data: list[CvdPoint]
     reset_at: AwareDatetime
     updated_at: AwareDatetime | None
     stale: bool
     partial: bool
-
-
-class CvdSymbolResponse(CvdAggregateResponse):
-    symbol: str

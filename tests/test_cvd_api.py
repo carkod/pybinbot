@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from pydantic import ValidationError
 
-from pybinbot import BinbotApi, CvdAggregateResponse, CvdPoint, CvdSymbolResponse
+from pybinbot import BinbotApi, CvdPoint, CvdSymbolResponse
 
 
 def cvd_payload() -> dict:
@@ -56,9 +56,8 @@ def test_symbol_cvd_reads_bare_snapshot_and_normalizes_contract_id(api, monkeypa
     assert result.updated_at == datetime(2026, 11, 16, 18, 35, tzinfo=UTC)
 
 
-def test_aggregate_cvd_preserves_coverage_and_partial_observations(api, monkeypatch):
+def test_symbol_cvd_preserves_coverage_and_partial_observations(api, monkeypatch):
     payload = cvd_payload()
-    del payload["symbol"]
     payload["partial"] = True
     payload["data"][0].update(
         buy=None,
@@ -70,51 +69,37 @@ def test_aggregate_cvd_preserves_coverage_and_partial_observations(api, monkeypa
         covered_symbols=0,
         observed_minutes=0,
     )
-    fetch = AsyncMock(return_value=payload)
-    monkeypatch.setattr(api, "fetch", fetch)
+    monkeypatch.setattr(api, "fetch", AsyncMock(return_value=payload))
 
-    result = asyncio.run(api.get_cvd_aggregate(limit=15))
+    result = asyncio.run(api.get_cvd_symbol("RUMUSDTM"))
 
-    fetch.assert_awaited_once_with(
-        url="https://example.com/charts/cvd-aggregate", params={"limit": 15}
-    )
-    assert isinstance(result, CvdAggregateResponse)
     assert result.partial is True
     assert result.data[0].cvd is None
     assert result.data[0].gap is True
 
 
-@pytest.mark.parametrize("aggregate", [False, True])
-def test_cvd_empty_data_is_a_valid_snapshot(api, monkeypatch, aggregate):
+def test_cvd_empty_data_is_a_valid_snapshot(api, monkeypatch):
     payload = {**cvd_payload(), "data": [], "updated_at": None, "stale": True}
     fetch = AsyncMock(return_value=payload)
     monkeypatch.setattr(api, "fetch", fetch)
-    request = api.get_cvd_aggregate() if aggregate else api.get_cvd_symbol("RUMUSDTM")
-
-    result = asyncio.run(request)
+    result = asyncio.run(api.get_cvd_symbol("RUMUSDTM"))
 
     assert result.data == []
     assert result.updated_at is None
     assert result.stale is True
-    assert fetch.await_args.kwargs["params"]["limit"] == (672 if aggregate else 15)
+    assert fetch.await_args.kwargs["params"]["limit"] == 15
 
 
-@pytest.mark.parametrize("aggregate", [False, True])
-def test_cvd_transport_errors_propagate_without_inventing_zero_data(
-    api, monkeypatch, aggregate
-):
+def test_cvd_transport_errors_propagate_without_inventing_zero_data(api, monkeypatch):
     monkeypatch.setattr(api, "fetch", AsyncMock(side_effect=TimeoutError))
-    request = api.get_cvd_aggregate() if aggregate else api.get_cvd_symbol("RUMUSDTM")
     with pytest.raises(TimeoutError):
-        asyncio.run(request)
+        asyncio.run(api.get_cvd_symbol("RUMUSDTM"))
 
 
-@pytest.mark.parametrize("aggregate", [False, True])
-def test_cvd_invalid_responses_raise_validation_errors(api, monkeypatch, aggregate):
+def test_cvd_invalid_responses_raise_validation_errors(api, monkeypatch):
     monkeypatch.setattr(api, "fetch", AsyncMock(return_value={"data": []}))
-    request = api.get_cvd_aggregate() if aggregate else api.get_cvd_symbol("RUMUSDTM")
     with pytest.raises(ValidationError):
-        asyncio.run(request)
+        asyncio.run(api.get_cvd_symbol("RUMUSDTM"))
 
 
 @pytest.mark.parametrize("invalid", [float("nan"), float("inf"), -float("inf")])
