@@ -43,18 +43,16 @@ from the futures ticker. The spot client exposes the same method for spot prices
 
 ## Stored CVD data
 
-`BinbotApi` exposes the recorded KuCoin futures CVD endpoints:
+`BinbotApi` exposes the recorded KuCoin futures contract CVD endpoint:
 
 ```python
 symbol_cvd = await api.get_cvd_symbol("RUMUSDTM", limit=15)
-market_cvd = await api.get_cvd_aggregate(limit=15)
 ```
 
-`CvdSymbolResponse`, `CvdAggregateResponse` and `CvdPoint` are public exports.
-Symbol observations are one-minute buckets; aggregate observations are
-15-minute buckets. Both are oldest first and retain the current/partial,
-coverage, gap, universe or contract multiplier change, reset, and checkpoint
-freshness fields. Missing values remain `None`, and empty collections remain
+`CvdSymbolResponse` and `CvdPoint` are public exports. Observations are
+one-minute buckets, oldest first, and retain the current/partial, coverage,
+gap, contract multiplier change, reset, and checkpoint freshness fields.
+Market-wide CVD has been removed. Missing values remain `None`, and empty collections remain
 empty. Timestamp fields require time zones and numeric observations must be
 finite. The endpoint responses are bare snapshots rather than
 `StandardResponse` envelopes. Request and validation errors propagate to the
