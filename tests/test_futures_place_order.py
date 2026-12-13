@@ -80,6 +80,41 @@ def test_stop_limit_order_sends_trigger_and_limit_price():
     assert result.status == OrderStatus.NEW
 
 
+@pytest.mark.parametrize(
+    "side,stop", [("sell", "down"), ("buy", "up"), ("sell", "up"), ("buy", "down")]
+)
+def test_native_protection_returns_new_from_acknowledgement_for_later_order_updates(
+    side, stop
+):
+    f = _make_futures()
+    f.futures_order_api.add_order.return_value = types.SimpleNamespace(
+        order_id="native-order"
+    )
+    f.retrieve_order = MagicMock(
+        side_effect=AssertionError("Order details belong to order_updates")
+    )
+    with patch("pybinbot.apis.kucoin.futures.sleep") as sleep:
+        result = f.place_futures_order(
+            symbol="XBTUSDTM",
+            side=AddOrderReq.SideEnum(side),
+            size=10,
+            order_type=OrderType.limit,
+            price=100,
+            stop=AddOrderReq.StopEnum(stop),
+            stop_price=100,
+            reduce_only=True,
+            client_oid="native-client",
+        )
+    assert result.order_id == "native-order"
+    assert result.client_oid == "native-client"
+    assert result.requested_qty == 10
+    assert result.status == OrderStatus.NEW
+    assert result.qty == 0
+    assert result.price == 0
+    sleep.assert_not_called()
+    f.retrieve_order.assert_not_called()
+
+
 def test_place_futures_order_marks_zero_fill_done_order_as_canceled_not_filled():
     """
     KuCoin's "done" status means the order's lifecycle ended, which includes
