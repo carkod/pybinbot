@@ -562,6 +562,141 @@ class KucoinFutures(KucoinRest):
         )
         return resp
 
+    def place_futures_limit_order(
+        self,
+        *,
+        symbol: str,
+        side: AddOrderReq.SideEnum,
+        size: float,
+        leverage: int,
+        price: float,
+        reduce_only: bool = False,
+        time_in_force: AddOrderReq.TimeInForceEnum = AddOrderReq.TimeInForceEnum.GOOD_TILL_CANCELED,
+        post_only: bool = False,
+        client_oid: str | None = None,
+    ) -> OrderBase:
+        """Place an isolated limit entry or reduce-only exit.
+
+        Use GTC for resting orders and IOC for an immediate close leg. The
+        returned status and fills come from a best-effort order detail lookup.
+        """
+        req = (
+            AddOrderReqBuilder()
+            .set_client_oid(client_oid or str(uuid4()))
+            .set_symbol(symbol)
+            .set_side(side)
+            .set_type(AddOrderReq.TypeEnum.LIMIT)
+            .set_size(int(size))
+            .set_leverage(str(leverage))
+            .set_price(str(price))
+            .set_reduce_only(reduce_only)
+            .set_close_order(False)
+            .set_time_in_force(time_in_force)
+            .set_post_only(post_only)
+            .build()
+        )
+        return self._submit_futures_order(req, requested_qty=size)
+
+    def place_futures_stop_limit_order(
+        self,
+        *,
+        symbol: str,
+        side: AddOrderReq.SideEnum,
+        size: float,
+        leverage: int,
+        price: float,
+        stop: AddOrderReq.StopEnum,
+        stop_price: float,
+        stop_price_type: AddOrderReq.StopPriceTypeEnum = AddOrderReq.StopPriceTypeEnum.TRADE_PRICE,
+        client_oid: str | None = None,
+    ) -> OrderBase:
+        """Place isolated reduce-only stop-loss, trailing or take-profit protection.
+
+        The trigger and limit price are distinct. Trigger direction is explicit
+        because stop loss and take profit use opposite directions for one side.
+        Returns NEW on acknowledgement; consumers reconcile subsequent fills.
+        """
+        req = (
+            AddOrderReqBuilder()
+            .set_client_oid(client_oid or str(uuid4()))
+            .set_symbol(symbol)
+            .set_side(side)
+            .set_type(AddOrderReq.TypeEnum.LIMIT)
+            .set_size(int(size))
+            .set_leverage(str(leverage))
+            .set_price(str(price))
+            .set_reduce_only(True)
+            .set_close_order(False)
+            .set_stop(stop)
+            .set_stop_price(str(stop_price))
+            .set_stop_price_type(stop_price_type)
+            .build()
+        )
+        return self._submit_futures_order(req, requested_qty=size)
+
+    def place_futures_stop_market_order(
+        self,
+        *,
+        symbol: str,
+        side: AddOrderReq.SideEnum,
+        size: float,
+        leverage: int,
+        stop: AddOrderReq.StopEnum,
+        stop_price: float,
+        stop_price_type: AddOrderReq.StopPriceTypeEnum = AddOrderReq.StopPriceTypeEnum.TRADE_PRICE,
+        client_oid: str | None = None,
+    ) -> OrderBase:
+        """Place isolated reduce-only protection that closes at market on trigger.
+
+        Returns NEW on acknowledgement; consumers reconcile subsequent fills.
+        """
+        req = (
+            AddOrderReqBuilder()
+            .set_client_oid(client_oid or str(uuid4()))
+            .set_symbol(symbol)
+            .set_side(side)
+            .set_type(AddOrderReq.TypeEnum.MARKET)
+            .set_size(int(size))
+            .set_leverage(str(leverage))
+            .set_reduce_only(True)
+            .set_close_order(False)
+            .set_stop(stop)
+            .set_stop_price(str(stop_price))
+            .set_stop_price_type(stop_price_type)
+            .build()
+        )
+        return self._submit_futures_order(req, requested_qty=size)
+
+    def place_futures_market_order(
+        self,
+        *,
+        symbol: str,
+        side: AddOrderReq.SideEnum,
+        size: float,
+        leverage: int,
+        client_oid: str | None = None,
+    ) -> OrderBase:
+        """Place an isolated reduce-only market exit for the requested contracts.
+
+        The returned status and fills come from a best-effort order detail lookup.
+        """
+        req = (
+            AddOrderReqBuilder()
+            .set_client_oid(client_oid or str(uuid4()))
+            .set_symbol(symbol)
+            .set_side(side)
+            .set_type(AddOrderReq.TypeEnum.MARKET)
+            .set_size(int(size))
+            .set_leverage(str(leverage))
+            .set_reduce_only(True)
+            .set_close_order(False)
+            .build()
+        )
+        return self._submit_futures_order(req, requested_qty=size)
+
+    # DEPRECATED: compatibility only. AI agents and new code must use
+    # place_futures_limit_order, place_futures_stop_limit_order,
+    # place_futures_stop_market_order or place_futures_market_order instead.
     def place_futures_order(
         self,
         symbol: str,
@@ -580,7 +715,10 @@ class KucoinFutures(KucoinRest):
         post_only: bool = False,
         client_oid: str | None = None,
     ) -> OrderBase:
-        """Place a Kucoin futures order using the official SDK.
+        """Deprecated: use the explicit limit, stop-limit, stop-market or market method.
+
+        Retains the original signature, including margin_mode, for backwards
+        compatibility. The replacement methods always enforce ISOLATED margin.
 
         Conditional orders return NEW from the submission acknowledgement;
         the consumer must confirm status and fills through its order updates.
@@ -605,12 +743,6 @@ class KucoinFutures(KucoinRest):
         """
 
         client_oid = client_oid or str(uuid4())
-
-        # Ensure the symbol-level margin mode is set before placing the order.
-        if margin_mode is not None:
-            # Map the string ("ISOLATED"/"CROSS") to the futures margin-mode enum
-            mm_enum = SwitchMarginModeReq.MarginModeEnum[margin_mode]
-            self.set_futures_margin_mode(symbol, mm_enum)
 
         if order_type == OrderType.limit:
             type_enum = AddOrderReq.TypeEnum.LIMIT
@@ -657,7 +789,39 @@ class KucoinFutures(KucoinRest):
             builder = builder.set_stop_price(str(stop_price))
             builder = builder.set_stop_price_type(stop_price_type)
 
-        req = builder.build()
+        return self._submit_futures_order(
+            builder.build(), requested_qty=size, margin_mode=margin_mode
+        )
+
+    def _submit_futures_order(
+        self,
+        req: AddOrderReq,
+        *,
+        requested_qty: float,
+        margin_mode: MarginModeName | None = "ISOLATED",
+    ) -> OrderBase:
+        """Submit a built SDK request and normalize acknowledgement or order details.
+
+        Only the deprecated compatibility method overrides margin_mode. Explicit
+        order methods always use the isolated default.
+        """
+        symbol, side, type_enum, client_oid = (
+            req.symbol,
+            req.side,
+            req.type,
+            req.client_oid,
+        )
+        if symbol is None or side is None or type_enum is None or client_oid is None:
+            raise ValueError(
+                "Futures request requires symbol, side, type and clientOid"
+            )
+        if margin_mode is not None:
+            self.set_futures_margin_mode(
+                symbol, SwitchMarginModeReq.MarginModeEnum[margin_mode]
+            )
+
+        stop_price = float(req.stop_price) if req.stop_price is not None else 0
+        time_in_force = req.time_in_force
         order_resp = self.futures_order_api.add_order(req)
 
         if not order_resp or not order_resp.order_id:
@@ -665,7 +829,7 @@ class KucoinFutures(KucoinRest):
                 f"Order submission was not acknowledged for {symbol} (clientOid {client_oid})"
             )
 
-        if stop is not None:
+        if req.stop is not None:
             # Conditional orders are acknowledged here; the consumer's order
             # updates owns all later lookups and fill confirmation. KuCoin may
             # not expose a newly accepted stop in its detail endpoint yet.
@@ -677,7 +841,7 @@ class KucoinFutures(KucoinRest):
                 timestamp=int(time() * 1000),
                 order_id=order_resp.order_id,
                 client_oid=client_oid,
-                requested_qty=size,
+                requested_qty=requested_qty,
                 stop_price=stop_price,
                 order_side=side.value,
                 pair=symbol,
@@ -733,8 +897,8 @@ class KucoinFutures(KucoinRest):
             timestamp=timestamp,
             order_id=order_resp.order_id,
             client_oid=client_oid,
-            requested_qty=size,
-            stop_price=stop_price or 0,
+            requested_qty=requested_qty,
+            stop_price=stop_price,
             order_side=order_side_value,
             pair=symbol,
             qty=filled_size,
