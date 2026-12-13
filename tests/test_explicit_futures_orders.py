@@ -149,7 +149,8 @@ def test_conditional_exits_are_reduce_only_and_acknowledged_without_polling(
 
 
 @pytest.mark.parametrize(
-    "filled_size,expected_status", [(8, OrderStatus.FILLED), (0, OrderStatus.CANCELED)]
+    "filled_size,expected_status",
+    [(8, OrderStatus.FILLED), (3, OrderStatus.CANCELED), (0, OrderStatus.CANCELED)],
 )
 def test_market_exit_reduces_position_and_reports_confirmed_execution(
     api: Any, filled_size: int, expected_status: OrderStatus
@@ -186,6 +187,63 @@ def test_market_exit_reduces_position_and_reports_confirmed_execution(
     assert result.status == expected_status
     assert result.qty == filled_size
     assert result.price == (97.25 if filled_size else 0)
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["limit-api", "legacy-api"])
+@pytest.mark.parametrize(
+    "size,filled_size,exchange_status,expected_status",
+    [
+        pytest.param(8, 0, "done", OrderStatus.CANCELED, id="unfilled-canceled"),
+        pytest.param(8, 3, "done", OrderStatus.CANCELED, id="partial-fill-canceled"),
+        pytest.param(8, 8, "done", OrderStatus.FILLED, id="fully-filled"),
+        pytest.param(
+            8.9, 8, "done", OrderStatus.FILLED, id="submitted-contracts-filled"
+        ),
+        pytest.param(
+            8, 3, "match", OrderStatus.PARTIALLY_FILLED, id="partial-fill-still-live"
+        ),
+    ],
+)
+def test_ioc_exit_is_filled_only_when_all_submitted_contracts_fill(
+    api: Any,
+    legacy: bool,
+    size: float,
+    filled_size: int,
+    exchange_status: str,
+    expected_status: OrderStatus,
+) -> None:
+    details = api.retrieve_order.return_value
+    details.status = SimpleNamespace(value=exchange_status)
+    details.filled_size = str(filled_size)
+    details.avg_deal_price = "97.25" if filled_size else "0"
+    details.time_in_force = "IOC"
+    kwargs: dict[str, Any] = {
+        "symbol": "XBTUSDTM",
+        "side": AddOrderReq.SideEnum.SELL,
+        "size": size,
+        "leverage": 4,
+        "price": 97.5,
+        "reduce_only": True,
+        "time_in_force": AddOrderReq.TimeInForceEnum.IMMEDIATE_OR_CANCEL,
+        "client_oid": "ioc-exit",
+    }
+    with patch("pybinbot.apis.kucoin.futures.sleep"):
+        if legacy:
+            result = api.place_futures_order(**kwargs, order_type=OrderType.limit)
+        else:
+            result = api.place_futures_limit_order(**kwargs)
+
+    api.futures_order_api.add_order.assert_called_once()
+    req = api.futures_order_api.add_order.call_args.args[0]
+    assert req.size == int(size)
+    assert req.time_in_force == AddOrderReq.TimeInForceEnum.IMMEDIATE_OR_CANCEL
+    assert req.reduce_only is True
+    assert result.status == expected_status
+    assert result.qty == filled_size
+    assert result.price == (97.25 if filled_size else 0)
+    assert result.requested_qty == size
+    assert result.order_id == "exchange-order"
+    assert result.client_oid == "ioc-exit"
 
 
 @pytest.mark.parametrize(
