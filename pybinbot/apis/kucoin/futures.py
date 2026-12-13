@@ -582,6 +582,9 @@ class KucoinFutures(KucoinRest):
     ) -> OrderBase:
         """Place a Kucoin futures order using the official SDK.
 
+        Conditional orders return NEW from the submission acknowledgement;
+        the consumer must confirm status and fills through its order updates.
+
         Args:
             symbol: Futures contract symbol, e.g. "XBTUSDTM" or "BTC-USDT" depending on market.
             side: "buy" or "sell" (case-insensitive).
@@ -660,6 +663,28 @@ class KucoinFutures(KucoinRest):
         if not order_resp or not order_resp.order_id:
             raise RuntimeError(
                 f"Order submission was not acknowledged for {symbol} (clientOid {client_oid})"
+            )
+
+        if stop is not None:
+            # Conditional orders are acknowledged here; the consumer's order
+            # updates owns all later lookups and fill confirmation. KuCoin may
+            # not expose a newly accepted stop in its detail endpoint yet.
+            return OrderBase(
+                order_type=type_enum.value,
+                time_in_force=(
+                    time_in_force.value if time_in_force is not None else "GTC"
+                ),
+                timestamp=int(time() * 1000),
+                order_id=order_resp.order_id,
+                client_oid=client_oid,
+                requested_qty=size,
+                stop_price=stop_price,
+                order_side=side.value,
+                pair=symbol,
+                qty=0,
+                price=0,
+                status=OrderStatus.NEW,
+                deal_type=DealType.base_order,
             )
 
         # Small delay to allow order to be processed and show up in order details endpoint;
