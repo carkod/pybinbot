@@ -25,14 +25,35 @@ uv sync --extra dev
 
 `--extra dev` also installs development tools like ruff and mypy
 
+## Futures order placement
+
+Use the order-specific `KucoinFutures` methods for new code:
+
+- `place_futures_limit_order`: limit entries and reduce-only exits, with GTC/IOC
+  and optional post-only execution.
+- `place_futures_stop_limit_order`: reduce-only conditional limit protection,
+  including stop loss, trailing stop and fixed take profit.
+- `place_futures_stop_market_order`: reduce-only conditional market protection.
+- `place_futures_market_order`: immediate reduce-only market exits.
+
+All four methods enforce `ISOLATED` margin, require explicit leverage, and accept
+an optional caller-owned `client_oid`. Stop-limit orders require both the trigger
+and limit price. Conditional orders return `NEW` on acknowledgement without
+polling; consumers reconcile their later status and fills. Ordinary limit and
+market orders retain the five-second delay and best-effort order detail lookup.
+
+`place_futures_order` is deprecated and retained for backwards compatibility,
+including its legacy `margin_mode` argument. New code and AI-assisted changes
+should use the methods above. Publish a new PyPI release before upgrading binbot's
+minimum pybinbot dependency and lockfile and migrating its existing callers.
+
 ## Futures order triggers
 
-`KucoinFutures.place_futures_order()` defaults every conditional order to KuCoin's
-last traded price (`stopPriceType=TP`) when `stop_price_type` is omitted or `None`.
-This applies to both buy and sell orders, stop-market and stop-limit orders, and
-opening and reducing orders. Explicit mark/index trigger types remain supported.
-Orders without `stop` do not send a trigger-price type. Trigger levels, limit
-prices, quantities, leverage, and fill handling are unchanged.
+The stop-order methods default to KuCoin's last traded price (`stopPriceType=TP`)
+when `stop_price_type` is omitted. Explicit mark/index trigger types remain
+supported. The deprecated `place_futures_order` also defaults to last traded price
+when this argument is `None`, for both opening and reducing conditional orders.
+Orders without `stop` do not send a trigger-price type.
 
 Last price can fluctuate more than mark price, but selecting it does not guarantee
 the highest selling price or lowest buying price; fills depend on the order book.
