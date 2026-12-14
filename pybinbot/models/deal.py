@@ -57,7 +57,14 @@ class DealBase(BaseModel):
         ),
     )
     trailing_profit_price: Amount = Field(default=0)
-    stop_loss_price: Amount = Field(default=0)
+    stop_loss_price: Amount = Field(
+        default=0,
+        description=(
+            "Actual stop loss trigger price protecting the position, derived from "
+            "the budgeted bot.stop_loss: from entry_price for planned immediate "
+            "entries, otherwise from the fill (opening_price)."
+        ),
+    )
     total_interests: float = Field(default=0, gt=-1)
     total_commissions: float = Field(default=0, gt=-1)
     margin_loan_id: int = Field(
