@@ -48,6 +48,12 @@ from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
     GetPositionDetailsResp,
 )
+from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
+    GetPositionListData,
+)
+from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_req import (
+    GetPositionListReqBuilder,
+)
 from kucoin_universal_sdk.generate.futures.positions import (
     SwitchMarginModeReq,
     SwitchMarginModeReqBuilder,
@@ -561,6 +567,32 @@ class KucoinFutures(KucoinRest):
             resp.common_response.rate_limit.remaining, "get_position_details"
         )
         return resp
+
+    def get_futures_positions(self, currency: str) -> list[GetPositionListData]:
+        """
+        Get every open futures position settled in one currency, in one request.
+
+        The account uses one-way position mode (positionSide BOTH), so each
+        symbol has at most one row, and a symbol that is not in the list has no
+        open position.
+
+        The SDK (kucoin-universal-sdk 1.3.2) accepts only positionSide BOTH.
+        When a row does not decode, for example a hedge-mode LONG or SHORT row,
+        its transport hides the error and returns no rows. An empty list would
+        then say "no open positions", so this raises when KuCoin sent rows that
+        the SDK did not decode.
+        """
+        req = GetPositionListReqBuilder().set_currency(currency).build()
+        resp = self.futures_positions_api.get_position_list(req)
+        self.check_rate_limit(
+            resp.common_response.rate_limit.remaining, "get_position_list"
+        )
+        if resp.data is None and resp.common_response.data:
+            raise ValueError(
+                "KuCoin returned futures positions that could not be decoded; "
+                "only one-way position mode (positionSide BOTH) is supported"
+            )
+        return resp.data or []
 
     def place_futures_limit_order(
         self,

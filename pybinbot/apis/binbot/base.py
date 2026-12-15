@@ -41,6 +41,9 @@ from pybinbot.apis.binbot.exceptions import BinbotErrors
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
     GetPositionDetailsResp,
 )
+from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
+    GetPositionListData,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +94,7 @@ class BinbotApi:
         self.bb_cvd_symbol_url = f"{bb_base_url}/charts/cvd-symbol"
         self.bb_futures_market_url = f"{bb_base_url}/charts/futures-market"
         self.bb_futures_position_url = f"{bb_base_url}/order/kucoin/futures/position"
+        self.bb_futures_positions_url = f"{bb_base_url}/order/kucoin/futures/positions"
         self.bb_gainers_losers_series_url = (
             f"{bb_base_url}/charts/gainers-losers-series"
         )
@@ -352,6 +356,19 @@ class BinbotApi:
         if response.get("error"):
             raise BinbotErrors(response["message"], response["error"])
         return GetPositionDetailsResp.model_validate(response["data"])
+
+    def get_futures_positions(self) -> list[GetPositionListData]:
+        """Read every open KuCoin USDT futures position in one authenticated request.
+
+        The account uses one-way position mode, so each symbol has at most one
+        row, and a symbol that is not in the list has no open position. Rows
+        that do not decode, such as hedge-mode LONG or SHORT rows, raise an
+        error on the server and here; they never become an empty list.
+        """
+        response = self.request(url=self.bb_futures_positions_url, timeout=(5, 30))
+        if response.get("error"):
+            raise BinbotErrors(response["message"], response["error"])
+        return [GetPositionListData.model_validate(row) for row in response["data"]]
 
     def get_signals(
         self,
