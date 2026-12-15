@@ -63,7 +63,6 @@ class BotBase(BaseModel):
         allow_inf_nan=False,
         description="Absolute entry deadline in Unix milliseconds; defaults to creation + 15 minutes",
     )
-    dynamic_position_sizing: bool = Field(default=False)
     logs: list = Field(default=[])
     mode: str = Field(default="manual")
     market_type: MarketType = Field(default=MarketType.SPOT)
@@ -153,25 +152,6 @@ class BotBase(BaseModel):
                 raise ValueError("Conditional limit entry currently requires futures")
         return self
 
-    @model_validator(mode="after")
-    def validate_dynamic_position_sizing(self):
-        if self.dynamic_position_sizing:
-            if self.recovery_params is not None:
-                raise ValueError(
-                    "Dynamic position sizing and recovery are mutually exclusive"
-                )
-            if self.market_type != MarketType.FUTURES:
-                raise ValueError("Dynamic position sizing requires futures")
-            if not 0 < self.stop_loss < 100 or self.take_profit <= 0:
-                raise ValueError(
-                    "Dynamic sizing requires 0 < stop_loss < 100 and take_profit > 0"
-                )
-            if self.trailing_profit <= 0 or not 0 < self.trailing_deviation < 100:
-                raise ValueError(
-                    "Dynamic sizing requires trailing_profit and trailing_deviation for fallback"
-                )
-        return self
-
     @field_validator("pair")
     @classmethod
     def check_pair_not_empty(cls, v):
@@ -210,8 +190,4 @@ class BotUpdate(BotBase):
     # the server runs the real BotBase rules on the merged result.
     @model_validator(mode="after")
     def validate_conditional_entry(self):
-        return self
-
-    @model_validator(mode="after")
-    def validate_dynamic_position_sizing(self):
         return self

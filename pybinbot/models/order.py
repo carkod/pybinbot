@@ -1,7 +1,7 @@
 from pydantic import BaseModel, Field
 from pybinbot.shared.enums import DealType, OrderStatus
 from pybinbot.shared.types import Amount
-from pybinbot.models.deal import PositionSizeOrder, ConditionalCloseOrder
+from pybinbot.models.deal import ConditionalCloseOrder
 
 
 class OrderBase(BaseModel):
@@ -59,9 +59,6 @@ class OrderBase(BaseModel):
 
 
 class DealModel(BaseModel):
-    position_size_pct: float = Field(default=25, gt=0, le=100)
-    position_size_reference_price: float = Field(default=0, ge=0)
-    position_size_order: PositionSizeOrder | None = Field(default=None)
     conditional_close_order: ConditionalCloseOrder | None = Field(default=None)
     entry_client_oid: str | None = Field(default=None)
     recovery_cancelled: bool = Field(default=False)
