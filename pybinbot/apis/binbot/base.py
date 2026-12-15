@@ -360,7 +360,10 @@ class BinbotApi:
     def get_futures_positions(self) -> list[GetPositionListData]:
         """Read every open KuCoin USDT futures position in one authenticated request.
 
-        A symbol that is not in the list has no open position.
+        The account uses one-way position mode, so each symbol has at most one
+        row, and a symbol that is not in the list has no open position. Rows
+        that do not decode, such as hedge-mode LONG or SHORT rows, raise an
+        error on the server and here; they never become an empty list.
         """
         response = self.request(url=self.bb_futures_positions_url, timeout=(5, 30))
         if response.get("error"):
