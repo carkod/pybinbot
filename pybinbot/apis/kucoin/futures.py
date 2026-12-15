@@ -48,6 +48,12 @@ from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
     GetPositionDetailsResp,
 )
+from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
+    GetPositionListData,
+)
+from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_req import (
+    GetPositionListReqBuilder,
+)
 from kucoin_universal_sdk.generate.futures.positions import (
     SwitchMarginModeReq,
     SwitchMarginModeReqBuilder,
@@ -561,6 +567,19 @@ class KucoinFutures(KucoinRest):
             resp.common_response.rate_limit.remaining, "get_position_details"
         )
         return resp
+
+    def get_futures_positions(self, currency: str) -> list[GetPositionListData]:
+        """
+        Get every open futures position settled in one currency, in one request.
+
+        A symbol that is not in the list has no open position.
+        """
+        req = GetPositionListReqBuilder().set_currency(currency).build()
+        resp = self.futures_positions_api.get_position_list(req)
+        self.check_rate_limit(
+            resp.common_response.rate_limit.remaining, "get_position_list"
+        )
+        return resp.data or []
 
     def place_futures_limit_order(
         self,
