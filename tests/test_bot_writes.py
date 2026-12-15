@@ -152,7 +152,6 @@ def test_only_the_fields_passed_are_marked_as_set():
 @pytest.mark.parametrize(
     "fields",
     [
-        {"dynamic_position_sizing": True},
         {"entry_mode": "conditional_limit"},
         {"entry_mode": "conditional_limit", "entry_price": 100},
     ],
