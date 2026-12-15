@@ -19,8 +19,6 @@ class ConditionalCloseOrder(BaseModel):
 class DealBase(BaseModel):
     """Operational deal data model with numeric fields."""
 
-    position_size_pct: float = Field(default=25, gt=0, le=100)
-    position_size_reference_price: float = Field(default=0, ge=0)
     conditional_close_order: ConditionalCloseOrder | None = Field(default=None)
     entry_client_oid: str | None = Field(default=None)
     recovery_cancelled: bool = Field(default=False)
