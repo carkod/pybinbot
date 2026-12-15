@@ -73,7 +73,16 @@ class BotBase(BaseModel):
     )
     status: Status = Field(default=Status.inactive)
     stop_loss: Amount = Field(
-        default=0, ge=-1, le=101, description="If stop_loss > 0, allow for reversal"
+        default=0,
+        ge=-1,
+        le=101,
+        description=(
+            "Budgeted stop loss percent, measured from entry_price for planned "
+            "immediate entries and from the fill otherwise. Its risk budget is "
+            "fiat_order_size * futures_leverage * stop_loss / 100; planned futures "
+            "entries cap contracts so the loss at the stop stays within it. The "
+            "actual stop is deal.stop_loss_price."
+        ),
     )
     recovery_params: RecoveryParams | None = None
     take_profit: Amount = Field(default=0, ge=-1, le=101)
