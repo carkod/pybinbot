@@ -11,6 +11,7 @@ class FakeResponse:
     def __init__(self, payload: Any) -> None:
         self.payload = payload
         self.raise_for_status_called = False
+        self.headers = {"gw-ratelimit-remaining": "1000"}
 
     def raise_for_status(self) -> None:
         self.raise_for_status_called = True
@@ -65,7 +66,7 @@ def test_get_open_interest_history_validates_raw_uta_response(
         captured.update(kwargs)
         return response
 
-    monkeypatch.setattr("pybinbot.apis.kucoin.futures.request", fake_request)
+    monkeypatch.setattr("pybinbot.apis.kucoin.futures_public.request", fake_request)
 
     history = api.get_open_interest_history(
         " xbtusdtm ",
@@ -86,7 +87,7 @@ def test_get_open_interest_history_validates_raw_uta_response(
             "startAt": 500,
             "endAt": 2_000,
         },
-        "timeout": 10,
+        "timeout": (3, 10),
     }
     assert history[0].timestamp == 1_000
     assert history[0].open_interest == 42.5
