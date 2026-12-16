@@ -1,7 +1,8 @@
 import logging
 from decimal import Decimal
 from math import isfinite
-from pybinbot import KucoinRest, KucoinKlineIntervals, OrderType, OrderStatus, DealType
+from pybinbot import KucoinKlineIntervals, OrderType, OrderStatus, DealType
+from pybinbot.apis.kucoin.futures_public import Kline, KucoinFuturesPublicApi
 from requests import HTTPError, request
 from uuid import uuid4
 from time import sleep, time
@@ -94,22 +95,17 @@ from kucoin_universal_sdk.generate.account.deposit import (
 from pybinbot.models.derivatives import (
     FundingRateHistoryPoint,
     FuturesContractMarketData,
-    OpenInterestInterval,
-    OpenInterestHistoryPoint,
-    OpenInterestHistoryResponse,
 )
 
-Kline = list[int | float]
 MarginModeName = Literal["ISOLATED", "CROSS"]
 
 
-class KucoinFutures(KucoinRest):
+class KucoinFutures(KucoinFuturesPublicApi):
     """
     Thin wrapper over the KuCoin futures API. Trading decisions (exit
-    pricing, fallbacks, retries) belong to the caller.
+    pricing, fallbacks, retries) belong to the caller. Public endpoints that
+    the Universal SDK lacks or gets wrong come from KucoinFuturesPublicApi.
     """
-
-    OPEN_INTEREST_HISTORY_URL = "https://api.kucoin.com/api/ua/v1/market/open-interest"
 
     def __init__(self, key: str, secret: str, passphrase: str) -> None:
         self.DEFAULT_LEVERAGE = 3
@@ -149,41 +145,6 @@ class KucoinFutures(KucoinRest):
             and contract.multiplier is not None
             and contract.open_interest is not None
         ]
-
-    def get_open_interest_history(
-        self,
-        symbol: str,
-        interval: OpenInterestInterval = "5min",
-        page_size: int = 100,
-        start_at: int | None = None,
-        end_at: int | None = None,
-    ) -> list[OpenInterestHistoryPoint]:
-        """Return UTA open-interest history not yet exposed by the SDK."""
-        if not symbol.strip():
-            raise ValueError("symbol must not be empty")
-        if page_size <= 0:
-            raise ValueError("page_size must be greater than 0")
-        if start_at is not None and end_at is not None and start_at > end_at:
-            raise ValueError("start_at must be less than or equal to end_at")
-
-        params: dict[str, str | int] = {
-            "symbol": symbol.upper().strip(),
-            "interval": interval,
-            "pageSize": page_size,
-        }
-        if start_at is not None:
-            params["startAt"] = start_at
-        if end_at is not None:
-            params["endAt"] = end_at
-        response = request(
-            method="GET",
-            url=self.OPEN_INTEREST_HISTORY_URL,
-            params=params,
-            timeout=10,
-        )
-        response.raise_for_status()
-        payload = OpenInterestHistoryResponse.model_validate(response.json())
-        return payload.data
 
     def get_public_funding_history(
         self,

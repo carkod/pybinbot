@@ -34,7 +34,6 @@ from datetime import datetime, timezone
 from dateutil.parser import parse
 from pybinbot.models.cvd import CvdSymbolResponse
 from pybinbot.models.fastest_movers import FastestMoversResponse, FastestMoversSnapshot
-from pybinbot.models.futures_market import FuturesMarketSnapshot
 from pybinbot.models.bot import BotListResponse
 from pybinbot.models.signals import SignalListRecord, SignalListResponse
 from pybinbot.apis.binbot.exceptions import BinbotErrors
@@ -92,7 +91,6 @@ class BinbotApi:
         self.bb_timeseries_url = f"{bb_base_url}/charts/timeseries"
         self.bb_market_breadth_url = f"{bb_base_url}/charts/market-breadth"
         self.bb_cvd_symbol_url = f"{bb_base_url}/charts/cvd-symbol"
-        self.bb_futures_market_url = f"{bb_base_url}/charts/futures-market"
         self.bb_futures_position_url = f"{bb_base_url}/order/kucoin/futures/position"
         self.bb_futures_positions_url = f"{bb_base_url}/order/kucoin/futures/positions"
         self.bb_gainers_losers_series_url = (
@@ -407,20 +405,6 @@ class BinbotApi:
         if response.get("error"):
             raise BinbotErrors(response["message"], response["error"])
         return SignalListResponse.model_validate(response).data
-
-    def get_futures_market(self, symbol: str) -> FuturesMarketSnapshot:
-        """Read live contract, book, trades and candles for one futures symbol.
-
-        The endpoint returns a bare snapshot, not a StandardResponse envelope.
-        Each source carries its own fetch time or error. Assembling every
-        source can take tens of seconds, hence the longer read timeout.
-        """
-        response = self.request(
-            url=self.bb_futures_market_url,
-            params={"symbol": symbol.upper()},
-            timeout=(5, 90),
-        )
-        return FuturesMarketSnapshot.model_validate(response)
 
     async def get_market_breadth(self, size: int = 400) -> MarketBreadthSeries | None:
         """
