@@ -24,6 +24,11 @@ Kline = list[int | float]
 # KuCoin returns the oldest bars of a range, capped at 200 per request.
 KLINE_PAGE_BARS = 190
 MAX_CANDLE_HISTORIES = 512
+WEEK_MINUTES = 7 * 24 * 60
+# KuCoin weekly bars open on Monday 00:00 UTC, but the Unix epoch was a
+# Thursday: weekly windows are shifted four days from epoch multiples. Every
+# shorter interval is aligned to the epoch.
+WEEK_ANCHOR_MS = 4 * 24 * 60 * 60_000
 # Each (symbol, minutes, count) keeps its completed window for this process, so
 # the next read only fetches from the newest kept bar onwards while that window
 # is continuous. Every client in the process shares it.
@@ -93,7 +98,8 @@ class KucoinFuturesPublicApi(KucoinRest):
         KuCoin leaves out is missing from the result.
         """
         interval = minutes * 60_000
-        end = now_ms // interval * interval
+        anchor = WEEK_ANCHOR_MS if minutes == WEEK_MINUTES else 0
+        end = (now_ms - anchor) // interval * interval + anchor
         start = end - count * interval
         # Each window length keeps its own history, so a shorter read of the
         # same symbol and interval never leaves a longer read without its older

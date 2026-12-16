@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Any
 
 import pytest
@@ -239,3 +240,35 @@ def test_kucoin_error_code_is_not_cached(api, monkeypatch):
         api.get_completed_klines("XBTUSDTM", 15, 1, 1000 * 15 * 60_000)
 
     assert futures_public._candle_history == {}
+
+
+def test_weekly_candles_follow_kucoin_monday_boundaries(api, monkeypatch):
+    """KuCoin weekly bars open on Monday UTC, not on epoch-week Thursdays."""
+    week = 7 * 24 * 60 * 60_000
+
+    def monday(day: int, month: int) -> int:
+        return int(datetime(2026, month, day, tzinfo=timezone.utc).timestamp() * 1000)
+
+    mondays = [monday(23, 11), monday(30, 11), monday(7, 12), monday(14, 12)]
+
+    def get(method, url, params, timeout):
+        # The exchange's own boundaries, whatever range is requested.
+        return FakeResponse(
+            {
+                "code": "200000",
+                "data": [
+                    [stamp, 100, 101, 99, 100, 1, 100]
+                    for stamp in mondays
+                    if params["from"] <= stamp <= params["to"]
+                ],
+            }
+        )
+
+    monkeypatch.setattr(futures_public, "request", get)
+    friday = int(datetime(2026, 12, 11, tzinfo=timezone.utc).timestamp() * 1000)
+
+    result = api.get_completed_klines("XBTUSDTM", 7 * 24 * 60, 2, friday)
+
+    # The bar that opened on December 7 is still open on Friday the 11th.
+    assert [row[0] for row in result] == [monday(23, 11), monday(30, 11)]
+    assert all(row[0] + week <= friday for row in result)
