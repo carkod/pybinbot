@@ -565,8 +565,15 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
     ) -> list[Fill]:
         """Fills of one order. Pass the order's creation time as `start_at`
         to read its fills by time instead of from the newest 2000 only."""
+        return self._order_fills(self._fill_rows(start_at), symbol, order_id)
+
+    @staticmethod
+    def _order_fills(
+        rows: list[dict[str, Any]], symbol: str, order_id: str
+    ) -> list[Fill]:
+        """The fills of one order among raw account fills, once per trade."""
         fills: dict[str, Fill] = {}
-        for row in self._fill_rows(start_at):
+        for row in rows:
             if str(row.get("oid")) != str(order_id) or row.get("coin") != symbol:
                 continue
             fills[str(row["tid"])] = Fill(
@@ -603,10 +610,26 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
     ) -> tuple[float, float, int]:
         """Confirmed cumulative fill: (contracts, weighted price, last time ms).
         Price and time are 0 when the fills do not cover the filled size that
-        the order status reports."""
+        the order status reports.
+
+        Order status and fills have different retention, so an order that
+        the status endpoint no longer knows can still have fills. Then the
+        newest fills are the only evidence. They are complete only when they
+        are the account's whole fill history (fewer than 2000 rows); from a
+        full window, older fills may be missing, so the quantity is kept and
+        the price and time are 0.
+        """
         order = self.get_order(symbol, order_id=order_id)
         if order is None:
-            return 0.0, 0, 0
+            rows = self._fill_rows(None)
+            fills = self._order_fills(rows, symbol, order_id)
+            quantity = sum(fill.size for fill in fills)
+            notional = sum(fill.size * fill.price for fill in fills)
+            if quantity <= 0 or notional <= 0:
+                return 0.0, 0, 0
+            if len(rows) >= FILLS_PAGE_SIZE:
+                return quantity, 0, 0
+            return quantity, notional / quantity, max(fill.time for fill in fills)
         return self._confirmed_fill(
             symbol, order.order_id, order.filled_size, order.created_at
         )
