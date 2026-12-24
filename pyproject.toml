@@ -8,6 +8,7 @@ packages = [
     "pybinbot.apis.binance",
     "pybinbot.apis.binbot",
     "pybinbot.apis.kucoin",
+    "pybinbot.apis.okx",
     "pybinbot.streaming",
     "pybinbot.streaming.binance",
     "pybinbot.streaming.kucoin",
@@ -42,6 +43,7 @@ dependencies = [
     "python-dotenv>=1.2.1",
     "python-telegram-bot>=22.1",
     "pandera>=0.29.0",
+    "python-okx>=0.4.5",
 ]
 
 [project.optional-dependencies]
@@ -70,4 +72,8 @@ plugins = ["pydantic.mypy", "pandera.mypy"]
 
 [[tool.mypy.overrides]]
 module = "kucoin_universal_sdk.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "okx.*"
 ignore_missing_imports = true
