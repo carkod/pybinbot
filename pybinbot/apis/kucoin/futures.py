@@ -2,6 +2,23 @@ import logging
 from decimal import Decimal
 from math import isfinite
 from pybinbot import KucoinKlineIntervals, OrderType, OrderStatus, DealType
+from pybinbot.shared.enums import (
+    ExchangeId,
+    OrderSide,
+    Position,
+    StopDirection,
+    TimeInForce,
+    TriggerPriceType,
+)
+from pybinbot.models.futures_exchange import (
+    ContractSpec,
+    ExchangeOrder,
+    Fill,
+    FuturesBalance,
+    FuturesPosition,
+    OrderBookSnapshot,
+    ProtectiveOrder,
+)
 from pybinbot.apis.kucoin.futures_public import Kline, KucoinFuturesPublicApi
 from requests import HTTPError, request
 from uuid import uuid4
@@ -27,6 +44,7 @@ from kucoin_universal_sdk.generate.account.transfer.model_flex_transfer_req impo
 from kucoin_universal_sdk.generate.futures.market import (
     GetKlinesReqBuilder,
     GetMarkPriceReqBuilder,
+    GetPartOrderBookReqBuilder,
     GetSymbolReqBuilder,
     GetSymbolResp,
     GetTickerReqBuilder,
@@ -99,6 +117,42 @@ from pybinbot.models.derivatives import (
 
 MarginModeName = Literal["ISOLATED", "CROSS"]
 
+KUCOIN_STOP_PRICE_TYPE = {
+    TriggerPriceType.trade_price: AddOrderReq.StopPriceTypeEnum.TRADE_PRICE,
+    TriggerPriceType.mark_price: AddOrderReq.StopPriceTypeEnum.MARK_PRICE,
+    TriggerPriceType.index_price: AddOrderReq.StopPriceTypeEnum.INDEX_PRICE,
+}
+
+
+def _kucoin_side(side: AddOrderReq.SideEnum | OrderSide) -> AddOrderReq.SideEnum:
+    if isinstance(side, OrderSide):
+        return AddOrderReq.SideEnum(side.value.lower())
+    return side
+
+
+def _kucoin_stop(stop: AddOrderReq.StopEnum | StopDirection) -> AddOrderReq.StopEnum:
+    if isinstance(stop, StopDirection):
+        return AddOrderReq.StopEnum(stop.value.lower())
+    return stop
+
+
+def _kucoin_time_in_force(
+    time_in_force: AddOrderReq.TimeInForceEnum | TimeInForce,
+) -> AddOrderReq.TimeInForceEnum:
+    if isinstance(time_in_force, TimeInForce):
+        if time_in_force == TimeInForce.fok:
+            raise NotImplementedError("KuCoin futures does not support FOK orders")
+        return AddOrderReq.TimeInForceEnum(time_in_force.value)
+    return time_in_force
+
+
+def _kucoin_stop_price_type(
+    stop_price_type: AddOrderReq.StopPriceTypeEnum | TriggerPriceType,
+) -> AddOrderReq.StopPriceTypeEnum:
+    if isinstance(stop_price_type, TriggerPriceType):
+        return KUCOIN_STOP_PRICE_TYPE[stop_price_type]
+    return stop_price_type
+
 
 class KucoinFutures(KucoinFuturesPublicApi):
     """
@@ -106,6 +160,8 @@ class KucoinFutures(KucoinFuturesPublicApi):
     pricing, fallbacks, retries) belong to the caller. Public endpoints that
     the Universal SDK lacks or gets wrong come from KucoinFuturesPublicApi.
     """
+
+    exchange_id = ExchangeId.KUCOIN
 
     def __init__(self, key: str, secret: str, passphrase: str) -> None:
         self.DEFAULT_LEVERAGE = 3
@@ -245,8 +301,13 @@ class KucoinFutures(KucoinFuturesPublicApi):
         request = GetOrderByClientOidReqBuilder().set_client_oid(client_oid).build()
         return self.futures_order_api.get_order_by_client_oid(request)
 
-    def get_order_execution(self, order_id: str) -> tuple[float, float, int]:
-        """Confirmed cumulative fills, weighted price and last execution time."""
+    def get_order_execution(
+        self, order_id: str, symbol: str | None = None
+    ) -> tuple[float, float, int]:
+        """Confirmed cumulative fills, weighted price and last execution time.
+
+        `symbol` is unused here: KuCoin looks orders up by id alone. It is part
+        of the FuturesExchange interface because OKX needs it."""
         quantity = 0.0
         price = 0.0
         executed_at = 0
@@ -559,12 +620,13 @@ class KucoinFutures(KucoinFuturesPublicApi):
         self,
         *,
         symbol: str,
-        side: AddOrderReq.SideEnum,
+        side: AddOrderReq.SideEnum | OrderSide,
         size: float,
         leverage: int,
         price: float,
         reduce_only: bool = False,
-        time_in_force: AddOrderReq.TimeInForceEnum = AddOrderReq.TimeInForceEnum.GOOD_TILL_CANCELED,
+        time_in_force: AddOrderReq.TimeInForceEnum
+        | TimeInForce = AddOrderReq.TimeInForceEnum.GOOD_TILL_CANCELED,
         post_only: bool = False,
         client_oid: str | None = None,
     ) -> OrderBase:
@@ -577,14 +639,14 @@ class KucoinFutures(KucoinFuturesPublicApi):
             AddOrderReqBuilder()
             .set_client_oid(client_oid or str(uuid4()))
             .set_symbol(symbol)
-            .set_side(side)
+            .set_side(_kucoin_side(side))
             .set_type(AddOrderReq.TypeEnum.LIMIT)
             .set_size(int(size))
             .set_leverage(str(leverage))
             .set_price(str(price))
             .set_reduce_only(reduce_only)
             .set_close_order(False)
-            .set_time_in_force(time_in_force)
+            .set_time_in_force(_kucoin_time_in_force(time_in_force))
             .set_post_only(post_only)
             .build()
         )
@@ -594,13 +656,14 @@ class KucoinFutures(KucoinFuturesPublicApi):
         self,
         *,
         symbol: str,
-        side: AddOrderReq.SideEnum,
+        side: AddOrderReq.SideEnum | OrderSide,
         size: float,
         leverage: int,
         price: float,
-        stop: AddOrderReq.StopEnum,
+        stop: AddOrderReq.StopEnum | StopDirection,
         stop_price: float,
-        stop_price_type: AddOrderReq.StopPriceTypeEnum = AddOrderReq.StopPriceTypeEnum.TRADE_PRICE,
+        stop_price_type: AddOrderReq.StopPriceTypeEnum
+        | TriggerPriceType = AddOrderReq.StopPriceTypeEnum.TRADE_PRICE,
         client_oid: str | None = None,
     ) -> OrderBase:
         """Place isolated reduce-only stop-loss, trailing or take-profit protection.
@@ -613,16 +676,16 @@ class KucoinFutures(KucoinFuturesPublicApi):
             AddOrderReqBuilder()
             .set_client_oid(client_oid or str(uuid4()))
             .set_symbol(symbol)
-            .set_side(side)
+            .set_side(_kucoin_side(side))
             .set_type(AddOrderReq.TypeEnum.LIMIT)
             .set_size(int(size))
             .set_leverage(str(leverage))
             .set_price(str(price))
             .set_reduce_only(True)
             .set_close_order(False)
-            .set_stop(stop)
+            .set_stop(_kucoin_stop(stop))
             .set_stop_price(str(stop_price))
-            .set_stop_price_type(stop_price_type)
+            .set_stop_price_type(_kucoin_stop_price_type(stop_price_type))
             .build()
         )
         return self._submit_futures_order(req, requested_qty=size)
@@ -631,12 +694,13 @@ class KucoinFutures(KucoinFuturesPublicApi):
         self,
         *,
         symbol: str,
-        side: AddOrderReq.SideEnum,
+        side: AddOrderReq.SideEnum | OrderSide,
         size: float,
         leverage: int,
-        stop: AddOrderReq.StopEnum,
+        stop: AddOrderReq.StopEnum | StopDirection,
         stop_price: float,
-        stop_price_type: AddOrderReq.StopPriceTypeEnum = AddOrderReq.StopPriceTypeEnum.TRADE_PRICE,
+        stop_price_type: AddOrderReq.StopPriceTypeEnum
+        | TriggerPriceType = AddOrderReq.StopPriceTypeEnum.TRADE_PRICE,
         client_oid: str | None = None,
     ) -> OrderBase:
         """Place isolated reduce-only protection that closes at market on trigger.
@@ -647,15 +711,15 @@ class KucoinFutures(KucoinFuturesPublicApi):
             AddOrderReqBuilder()
             .set_client_oid(client_oid or str(uuid4()))
             .set_symbol(symbol)
-            .set_side(side)
+            .set_side(_kucoin_side(side))
             .set_type(AddOrderReq.TypeEnum.MARKET)
             .set_size(int(size))
             .set_leverage(str(leverage))
             .set_reduce_only(True)
             .set_close_order(False)
-            .set_stop(stop)
+            .set_stop(_kucoin_stop(stop))
             .set_stop_price(str(stop_price))
-            .set_stop_price_type(stop_price_type)
+            .set_stop_price_type(_kucoin_stop_price_type(stop_price_type))
             .build()
         )
         return self._submit_futures_order(req, requested_qty=size)
@@ -664,7 +728,7 @@ class KucoinFutures(KucoinFuturesPublicApi):
         self,
         *,
         symbol: str,
-        side: AddOrderReq.SideEnum,
+        side: AddOrderReq.SideEnum | OrderSide,
         size: float,
         leverage: int,
         client_oid: str | None = None,
@@ -677,7 +741,7 @@ class KucoinFutures(KucoinFuturesPublicApi):
             AddOrderReqBuilder()
             .set_client_oid(client_oid or str(uuid4()))
             .set_symbol(symbol)
-            .set_side(side)
+            .set_side(_kucoin_side(side))
             .set_type(AddOrderReq.TypeEnum.MARKET)
             .set_size(int(size))
             .set_leverage(str(leverage))
@@ -1054,3 +1118,186 @@ class KucoinFutures(KucoinFuturesPublicApi):
 
         req = builder.build()
         return self.deposit_api.get_deposit_history(req)
+
+    # ------------------------------------------------------------------
+    # FuturesExchange interface: exchange-neutral views of the SDK calls above.
+    # The SDK-typed methods stay for existing callers.
+    # ------------------------------------------------------------------
+    def get_contract_spec(self, symbol: str) -> ContractSpec:
+        info = self.get_symbol_info(symbol)
+        if info.is_inverse:
+            raise NotImplementedError(
+                f"KuCoin {symbol} is an inverse contract; only linear is supported"
+            )
+        return ContractSpec(
+            symbol=symbol,
+            settle_currency=info.settle_currency or "",
+            multiplier=abs(float(info.multiplier or 0)),
+            lot_size=float(info.lot_size or 0),
+            # KuCoin has no separate minimum: one lot is the smallest order.
+            min_size=float(info.lot_size or 0),
+            tick_size=float(info.tick_size or 0),
+            max_leverage=int(info.max_leverage) if info.max_leverage else None,
+        )
+
+    def get_order_book(self, symbol: str, depth: int = 20) -> OrderBookSnapshot:
+        # KuCoin serves the part order book in two sizes only.
+        size = "20" if depth <= 20 else "100"
+        req = GetPartOrderBookReqBuilder().set_symbol(symbol).set_size(size).build()
+        book = self.futures_market_api.get_part_order_book(req)
+        return OrderBookSnapshot(
+            symbol=symbol,
+            bids=[(float(level[0]), float(level[1])) for level in book.bids or []][
+                :depth
+            ],
+            asks=[(float(level[0]), float(level[1])) for level in book.asks or []][
+                :depth
+            ],
+            timestamp=int(book.ts or 0) // 1_000_000,
+        )
+
+    def get_balance(self, currency: str) -> FuturesBalance:
+        account = self.get_futures_balance(currency)
+        return FuturesBalance(
+            currency=currency,
+            available=float(account.available_balance or 0),
+            equity=float(account.account_equity or 0),
+        )
+
+    @staticmethod
+    def _normalize_position(
+        data: GetPositionDetailsResp | GetPositionListData,
+    ) -> FuturesPosition | None:
+        quantity = float(data.current_qty or 0)
+        if not data.is_open or quantity == 0 or data.symbol is None:
+            return None
+        return FuturesPosition(
+            symbol=data.symbol,
+            side=Position.long if quantity > 0 else Position.short,
+            quantity=abs(quantity),
+            entry_price=float(data.avg_entry_price or 0),
+            mark_price=float(data.mark_price) if data.mark_price else None,
+            leverage=float(data.real_leverage) if data.real_leverage else None,
+            liquidation_price=(
+                float(data.liquidation_price) if data.liquidation_price else None
+            ),
+            unrealised_pnl=(
+                float(data.unrealised_pnl) if data.unrealised_pnl is not None else None
+            ),
+            opened_at=int(data.opening_timestamp) if data.opening_timestamp else None,
+        )
+
+    def get_position(self, symbol: str) -> FuturesPosition | None:
+        return self._normalize_position(self.get_futures_position(symbol))
+
+    def list_positions(self, currency: str) -> list[FuturesPosition]:
+        positions = (
+            self._normalize_position(data)
+            for data in self.get_futures_positions(currency)
+        )
+        return [position for position in positions if position is not None]
+
+    def get_order(
+        self,
+        symbol: str,
+        order_id: str | None = None,
+        client_oid: str | None = None,
+    ) -> ExchangeOrder | None:
+        """`symbol` is unused: KuCoin looks orders up by id alone."""
+        if order_id is None and client_oid is None:
+            raise ValueError("order_id or client_oid is required")
+        try:
+            if order_id is not None:
+                details = self.retrieve_order(order_id)
+            else:
+                assert client_oid is not None
+                details = self.retrieve_order_by_client_oid(client_oid)
+        except RestError as exc:
+            if str(exc.response.code) == "100001":
+                return None
+            raise
+        status = OrderStatus.map_from_kucoin_status(details.status.value)
+        filled_size = float(details.filled_size or 0)
+        size = float(details.size or 0)
+        # "done" also covers a canceled remainder after a partial fill.
+        if status == OrderStatus.FILLED and (filled_size <= 0 or filled_size < size):
+            status = OrderStatus.CANCELED
+        return ExchangeOrder(
+            order_id=str(details.id),
+            client_oid=details.client_oid,
+            symbol=symbol,
+            side=OrderSide(details.side.value.upper()),
+            order_type=details.type.value,
+            status=status,
+            size=size,
+            filled_size=filled_size,
+            avg_price=float(details.avg_deal_price or 0),
+            price=float(details.price or 0),
+            reduce_only=bool(details.reduce_only),
+            time_in_force=str(details.time_in_force or "GTC"),
+            is_conditional=details.stop is not None,
+            trigger_price=float(details.stop_price or 0),
+            created_at=int(details.created_at or 0),
+            updated_at=int(details.updated_at or 0),
+        )
+
+    def list_fills(self, symbol: str, order_id: str) -> list[Fill]:
+        fills: dict[str, Fill] = {}
+        page = 1
+        while True:
+            response = self.get_fills(
+                order_id=order_id, symbol=symbol, current_page=page, page_size=100
+            )
+            for fill in response.items or []:
+                if str(fill.order_id) != order_id:
+                    continue
+                fills[str(fill.trade_id)] = Fill(
+                    order_id=order_id,
+                    trade_id=str(fill.trade_id),
+                    symbol=symbol,
+                    side=OrderSide(fill.side.value.upper()),
+                    size=float(fill.size or 0),
+                    price=float(fill.price or 0),
+                    fee=float(fill.fee or 0),
+                    # trade_time is in nanoseconds
+                    time=(
+                        int(fill.trade_time) // 1_000_000
+                        if fill.trade_time
+                        else int(fill.created_at or 0)
+                    ),
+                )
+            if not response.items or page >= (response.total_page or 1):
+                break
+            page += 1
+        return list(fills.values())
+
+    def list_protective_orders(self, symbol: str) -> list[ProtectiveOrder]:
+        orders: list[ProtectiveOrder] = []
+        for item in self.get_all_stop_loss_orders(symbol):
+            if not item.reduce_only or item.stop is None or not item.id:
+                continue
+            is_market = str(getattr(item.type, "value", item.type)).lower() == "market"
+            orders.append(
+                ProtectiveOrder(
+                    order_id=str(item.id),
+                    client_oid=item.client_oid,
+                    symbol=symbol,
+                    side=OrderSide(item.side.value.upper()),
+                    size=float(item.size or 0),
+                    trigger_price=float(item.stop_price or 0),
+                    trigger_direction=StopDirection(
+                        str(getattr(item.stop, "value", item.stop)).upper()
+                    ),
+                    limit_price=None if is_market else float(item.price or 0),
+                    created_at=int(item.created_at or 0),
+                )
+            )
+        return orders
+
+    def cancel_order(self, symbol: str, order_id: str) -> None:
+        """`symbol` is unused: KuCoin cancels by id alone."""
+        self.cancel_futures_order(order_id)
+
+    def cancel_protective_orders(self, symbol: str, order_ids: list[str]) -> None:
+        """`symbol` is unused: KuCoin cancels by id alone."""
+        self.batch_cancel_stop_loss_orders(order_ids)

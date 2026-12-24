@@ -102,6 +102,18 @@ class OrderSide(str, Enum):
     sell = "SELL"
 
 
+class StopDirection(str, Enum):
+    """
+    Price direction that fires a conditional order, the same on every exchange.
+
+    down: fires when the price falls to the trigger price or lower.
+    up: fires when the price rises to the trigger price or higher.
+    """
+
+    down = "DOWN"
+    up = "UP"
+
+
 class OrderStatus(str, Enum):
     """
     Must be all uppercase for SQL alchemy
@@ -127,6 +139,44 @@ class OrderStatus(str, Enum):
             "done": cls.FILLED,
         }
         return mapping.get(kucoin_status, cls.REJECTED)
+
+    @classmethod
+    def map_from_okx_status(cls, okx_state: str) -> "OrderStatus":
+        """
+        Map an OKX order state to the internal OrderStatus enum.
+
+        Normal order states: live, partially_filled, filled, canceled,
+        mmp_canceled. A canceled order that filled in part reports canceled;
+        callers that need the fill read the filled size separately.
+        """
+        mapping = {
+            "live": cls.NEW,
+            "partially_filled": cls.PARTIALLY_FILLED,
+            "filled": cls.FILLED,
+            "canceled": cls.CANCELED,
+            "mmp_canceled": cls.CANCELED,
+        }
+        return mapping.get(okx_state, cls.REJECTED)
+
+    @classmethod
+    def map_from_okx_algo_state(cls, algo_state: str) -> "OrderStatus":
+        """
+        Map an OKX algo (conditional) order state to OrderStatus.
+
+        An algo order that triggered has state effective. The order it
+        created holds the fill, so the caller follows that order. An algo
+        order that has not triggered yet, or is paused, is still NEW.
+        """
+        mapping = {
+            "live": cls.NEW,
+            "pause": cls.NEW,
+            "partially_effective": cls.PARTIALLY_FILLED,
+            "effective": cls.FILLED,
+            "canceled": cls.CANCELED,
+            "order_failed": cls.REJECTED,
+            "partially_failed": cls.PARTIALLY_FILLED,
+        }
+        return mapping.get(algo_state, cls.REJECTED)
 
 
 class TrendEnum(str, Enum):
@@ -285,6 +335,66 @@ class KucoinKlineIntervals(str, Enum):
         Instance method to get interval duration in milliseconds
         """
         return self.get_interval_ms(self.value)
+
+
+class TriggerPriceType(str, Enum):
+    """Which price fires a conditional order."""
+
+    trade_price = "TRADE"
+    mark_price = "MARK"
+    index_price = "INDEX"
+
+
+class OkxKlineIntervals(str, Enum):
+    """OKX bar names. Day, week and 6/12 hour bars use the UTC variants so they
+    open at the same time as KuCoin bars."""
+
+    ONE_MINUTE = "1m"
+    THREE_MINUTES = "3m"
+    FIVE_MINUTES = "5m"
+    FIFTEEN_MINUTES = "15m"
+    THIRTY_MINUTES = "30m"
+    ONE_HOUR = "1H"
+    TWO_HOURS = "2H"
+    FOUR_HOURS = "4H"
+    SIX_HOURS = "6Hutc"
+    TWELVE_HOURS = "12Hutc"
+    ONE_DAY = "1Dutc"
+    ONE_WEEK = "1Wutc"
+
+    def to_minutes(self) -> int:
+        minutes = {
+            "1m": 1,
+            "3m": 3,
+            "5m": 5,
+            "15m": 15,
+            "30m": 30,
+            "1H": 60,
+            "2H": 120,
+            "4H": 240,
+            "6Hutc": 360,
+            "12Hutc": 720,
+            "1Dutc": 1440,
+            "1Wutc": 10080,
+        }
+        return minutes[self.value]
+
+    @classmethod
+    def from_minutes(cls, minutes: int) -> "OkxKlineIntervals":
+        for interval in cls:
+            if interval.to_minutes() == minutes:
+                return interval
+        raise ValueError(f"OKX has no {minutes} minute bar")
+
+    @classmethod
+    def from_kucoin(
+        cls, kucoin_interval: "KucoinKlineIntervals | str"
+    ) -> "OkxKlineIntervals":
+        """Translate a KuCoin interval (such as 15min) to the OKX bar."""
+        return cls.from_minutes(KucoinKlineIntervals(kucoin_interval).to_minutes())
+
+    def get_ms(self) -> int:
+        return self.to_minutes() * 60 * 1000
 
 
 class AutotradeSettingsDocument(str, Enum):
