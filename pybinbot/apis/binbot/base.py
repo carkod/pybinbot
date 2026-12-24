@@ -751,23 +751,20 @@ class BinbotApi:
 
     def filter_excluded_symbols(self) -> list[str]:
         """
-        all symbols that are active, not blacklisted
-        minus active bots
-        minus all symbols that match base asset of these active bots
+        all symbols that are blacklisted,
+        plus active bots
+        plus all symbols that match base asset of these active bots
         i.e. BTC in BTCUSDC
         """
         active_pairs = self.get_active_pairs()
-        all_symbols = self.get_symbols()
-        exclusion_list = []
-        exclusion_list.extend(active_pairs)
-
-        for s in all_symbols:
-            for ap in active_pairs:
-                if (ap.startswith(s.base_asset) and s.id not in exclusion_list) or (
-                    not s.active
-                ):
-                    exclusion_list.append(s.id)
-
+        exclusion_list = list(active_pairs)
+        for s in self.get_symbols():
+            if s.id in exclusion_list:
+                continue
+            if not s.active or any(
+                pair.startswith(s.base_asset) for pair in active_pairs
+            ):
+                exclusion_list.append(s.id)
         return exclusion_list
 
     def add_to_blacklist(self, symbol: str, reason: str | None = None) -> dict:
