@@ -21,6 +21,7 @@ from pybinbot.shared.maths import (
     stop_limit_price,
     supress_notation,
     supress_trailing,
+    tick_size_at_price,
     zero_remainder,
 )
 from pybinbot.shared.timestamps import (
@@ -41,9 +42,11 @@ from pybinbot.shared.enums import (
     DealType,
     EntryMode,
     ExchangeId,
+    FiatCurrency,
     KucoinKlineIntervals,
     MarketDominance,
     OkxKlineIntervals,
+    HyperliquidKlineIntervals,
     OrderSide,
     OrderStatus,
     OrderType,
@@ -191,6 +194,9 @@ from pybinbot.apis.kucoin.futures import KucoinFutures
 from pybinbot.apis.okx.exceptions import OkxErrors
 from pybinbot.apis.okx.rest import OkxRest
 from pybinbot.apis.okx.futures import OkxFutures
+from pybinbot.apis.hyperliquid.exceptions import HyperliquidErrors
+from pybinbot.apis.hyperliquid.rest import HyperliquidRateLimiter, HyperliquidRest
+from pybinbot.apis.hyperliquid.futures import HyperliquidFutures
 from pybinbot.apis.futures_exchange import FuturesExchange
 from pybinbot.models.futures_exchange import (
     ContractSpec,
@@ -317,6 +323,7 @@ __all__ = [
     "round_numbers_floor",
     "decimal_places",
     "resolve_tick_size",
+    "tick_size_at_price",
     "floor_price_to_tick",
     "ceil_price_to_tick",
     "stop_limit_price",
@@ -360,6 +367,7 @@ __all__ = [
     "UserRoles",
     "QuoteAssets",
     "ExchangeId",
+    "FiatCurrency",
     "HABollinguerSpread",
     "SignalsConsumer",
     "MarketDominance",
@@ -378,6 +386,10 @@ __all__ = [
     "OkxErrors",
     "OkxRest",
     "OkxFutures",
+    "HyperliquidErrors",
+    "HyperliquidRateLimiter",
+    "HyperliquidRest",
+    "HyperliquidFutures",
     "FuturesExchange",
     "ContractSpec",
     "ExchangeOrder",
@@ -387,6 +399,7 @@ __all__ = [
     "OrderBookSnapshot",
     "ProtectiveOrder",
     "OkxKlineIntervals",
+    "HyperliquidKlineIntervals",
     "StopDirection",
     "TriggerPriceType",
     # exceptions

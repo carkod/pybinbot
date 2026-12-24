@@ -120,6 +120,32 @@ def resolve_tick_size(tick_size: float | str | None, price_precision: int) -> fl
     return float(tick_size)
 
 
+def tick_size_at_price(
+    price: float,
+    tick_size: float | str | None,
+    price_precision: int,
+    price_significant_figures: int | None = None,
+) -> float:
+    """The exchange's price increment at ``price``.
+
+    Exchanges with a fixed tick (KuCoin) leave ``price_significant_figures``
+    unset and get ``resolve_tick_size``. Hyperliquid instead allows up to
+    ``price_significant_figures`` significant figures and at most
+    ``price_precision`` decimals, and always allows whole numbers, so the
+    increment grows with the price: 1 at 49,679 and 0.0001 at 1.2345.
+    Pass the result to ``floor_price_to_tick`` or ``ceil_price_to_tick``.
+    """
+    if price_significant_figures is None:
+        return resolve_tick_size(tick_size, price_precision)
+    if not math.isfinite(price) or price <= 0:
+        raise ValueError("Price must be positive")
+    magnitude = Decimal(str(price)).adjusted()
+    increment = Decimal(1).scaleb(magnitude - price_significant_figures + 1)
+    increment = min(increment, Decimal(1))
+    increment = max(increment, Decimal(1).scaleb(-price_precision))
+    return float(increment)
+
+
 def floor_price_to_tick(price: float, tick_size: float) -> float:
     """Floor a positive price to an exact exchange tick boundary."""
     if not math.isfinite(price) or price <= 0:

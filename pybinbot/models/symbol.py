@@ -1,7 +1,7 @@
 from typing import Annotated, Any, ClassVar
 
 from pybinbot.shared.enums import ExchangeId
-from pydantic import ConfigDict, Field, BaseModel, create_model
+from pydantic import ConfigDict, Field, BaseModel, create_model, model_validator
 from time import time
 
 
@@ -41,6 +41,14 @@ class SymbolModel(BaseModel):
     exchange_id: ExchangeId = Field(
         description="Exchange name where the exchange-specific values belong to (below)"
     )
+    symbol: str = Field(
+        default="",
+        description="The symbol as exchange_id names it, for example BTC or "
+        "kPEPE on Hyperliquid for the ids XBTUSDCM and 1000PEPEUSDCM. Use it "
+        "in every request to that exchange. Exchanges name one pair "
+        "differently, so it cannot be built from id. Defaults to id when the "
+        "API does not send it.",
+    )
     is_margin_trading_allowed: bool = Field(default=False)
     price_precision: int = Field(
         default=0,
@@ -66,8 +74,25 @@ class SymbolModel(BaseModel):
         "contracts, spot baseIncrement). None until the symbol is re-ingested; "
         "fall back to qty_precision.",
     )
+    price_significant_figures: int | None = Field(
+        default=None,
+        description="Most significant figures a price may have (Hyperliquid: "
+        "5), on top of the price_precision decimal limit. None where the "
+        "exchange uses a fixed tick_size. Round with tick_size_at_price.",
+    )
+    max_leverage: int | None = Field(
+        default=None,
+        description="Highest leverage this exchange allows for the symbol. "
+        "None when the exchange does not report it in its catalog.",
+    )
 
     _update_model: ClassVar[type[BaseModel] | None] = None
+
+    @model_validator(mode="after")
+    def default_symbol_to_id(self) -> "SymbolModel":
+        if not self.symbol:
+            self.symbol = self.id
+        return self
 
     @classmethod
     def update_model(cls) -> type[BaseModel]:
