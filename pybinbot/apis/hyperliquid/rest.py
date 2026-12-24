@@ -92,13 +92,18 @@ class HyperliquidRest:
 
     @cached_property
     def info(self) -> Info:
-        # Loading needs spot metadata, the DEX list and one meta per DEX.
-        self.rate_limiter.wait(INFO_WEIGHT * (2 + len(self.perp_dexs)))
-        return Info(
+        """The SDK's read client. Creating it loads spot metadata, the DEX
+        list and one meta per DEX over HTTP, so it is built through `call`:
+        a failed load is retried and raised as HyperliquidErrors, never as a
+        raw SDK error. A failed build is not cached; the next access retries.
+        """
+        return self.call(
+            Info,
             self.base_url,
             skip_ws=True,
             perp_dexs=list(self.perp_dexs),
             timeout=self.timeout,
+            weight=INFO_WEIGHT * (2 + len(self.perp_dexs)),
         )
 
     @cached_property
@@ -110,13 +115,15 @@ class HyperliquidRest:
             )
         if not self.account_address:
             raise ValueError("Hyperliquid trading needs the main account address")
-        self.rate_limiter.wait(INFO_WEIGHT * (2 + len(self.perp_dexs)))
-        return Exchange(
+        # Exchange loads its own metadata over HTTP, like Info.
+        return self.call(
+            Exchange,
             Account.from_key(self._api_private_key),
             self.base_url,
             account_address=self.account_address,
             perp_dexs=list(self.perp_dexs),
             timeout=self.timeout,
+            weight=INFO_WEIGHT * (2 + len(self.perp_dexs)),
         )
 
     @property

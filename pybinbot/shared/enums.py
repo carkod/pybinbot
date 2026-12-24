@@ -490,6 +490,17 @@ class ExchangeId(str, Enum):
     OKX = "okx"
     HYPERLIQUID = "hyperliquid"
 
+    @property
+    def display_name(self) -> str:
+        """The exchange's own spelling, for messages, logs and listing
+        reasons. The value stays the lowercase code that is stored."""
+        return {
+            "kucoin": "KuCoin",
+            "binance": "Binance",
+            "okx": "OKX",
+            "hyperliquid": "Hyperliquid",
+        }[self.value]
+
 
 class MarketDominance(str, Enum):
     NEUTRAL = "neutral"
