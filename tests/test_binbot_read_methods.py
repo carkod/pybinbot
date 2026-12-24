@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 from requests import Timeout
 
-from pybinbot import BinbotApi, BotModel, Status
+from pybinbot import BinbotApi, BotModel, ExchangeId, Status, SymbolModel
 from pybinbot.apis.binbot.exceptions import BinbotErrors
 from pybinbot.models.signals import SignalListRecord
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
@@ -209,4 +209,30 @@ def test_get_symbols_filters_by_active_only_when_asked(api, active, params):
     assert [symbol.id for symbol in symbols] == ["SOLUSDTM"]
     api.request.assert_called_once_with(
         url="https://production.example/symbols", params=params
+    )
+
+
+@pytest.mark.parametrize("active_pairs", [[], ["ADAUSDTM"]])
+def test_excluded_symbols_include_blacklisted_pairs_with_or_without_active_bots(
+    api, monkeypatch, active_pairs
+):
+    symbols = [
+        SymbolModel(id="SOLUSDTM", exchange_id=ExchangeId.KUCOIN, base_asset="SOL"),
+        SymbolModel(
+            id="BANUSDTM", exchange_id=ExchangeId.KUCOIN, base_asset="BAN", active=False
+        ),
+        SymbolModel(
+            id="SNXXUSDTM",
+            exchange_id=ExchangeId.KUCOIN,
+            base_asset="SNXX",
+            active=False,
+            blacklist_reason="Delisted from KuCoin futures",
+        ),
+        SymbolModel(id="ADAUSDTM", exchange_id=ExchangeId.KUCOIN, base_asset="ADA"),
+    ]
+    monkeypatch.setattr(api, "get_active_pairs", Mock(return_value=active_pairs))
+    monkeypatch.setattr(api, "get_symbols", Mock(return_value=symbols))
+
+    assert sorted(api.filter_excluded_symbols()) == sorted(
+        ["BANUSDTM", "SNXXUSDTM", *active_pairs]
     )
