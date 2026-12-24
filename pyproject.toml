@@ -9,6 +9,7 @@ packages = [
     "pybinbot.apis.binbot",
     "pybinbot.apis.kucoin",
     "pybinbot.apis.okx",
+    "pybinbot.apis.hyperliquid",
     "pybinbot.streaming",
     "pybinbot.streaming.binance",
     "pybinbot.streaming.kucoin",
@@ -44,6 +45,7 @@ dependencies = [
     "python-telegram-bot>=22.1",
     "pandera>=0.29.0",
     "python-okx>=0.4.5",
+    "hyperliquid-python-sdk>=0.24.1",
 ]
 
 [project.optional-dependencies]
@@ -76,4 +78,8 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = "okx.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "hyperliquid.*"
 ignore_missing_imports = true

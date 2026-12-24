@@ -178,6 +178,32 @@ class OrderStatus(str, Enum):
         }
         return mapping.get(algo_state, cls.REJECTED)
 
+    @classmethod
+    def map_from_hyperliquid_status(cls, status: str) -> "OrderStatus":
+        """
+        Map a Hyperliquid orderStatus value to OrderStatus.
+
+        open, filled and canceled are direct. triggered means a trigger
+        order fired and its fill is still to come, so it is NEW. Every other
+        value names a reason: those that end in "Canceled" (marginCanceled,
+        reduceOnlyCanceled, ...) are CANCELED, and those that end in
+        "Rejected" (minTradeNtlRejected, tickRejected, ...) are REJECTED. The
+        caller reads the filled size separately, as a canceled order can
+        hold a partial fill.
+        """
+        mapping = {
+            "open": cls.NEW,
+            "triggered": cls.NEW,
+            "filled": cls.FILLED,
+            "canceled": cls.CANCELED,
+            "scheduledCancel": cls.CANCELED,
+        }
+        if status in mapping:
+            return mapping[status]
+        if status.endswith("Canceled"):
+            return cls.CANCELED
+        return cls.REJECTED
+
 
 class TrendEnum(str, Enum):
     up_trend = "uptrend"
@@ -397,6 +423,46 @@ class OkxKlineIntervals(str, Enum):
         return self.to_minutes() * 60 * 1000
 
 
+class HyperliquidKlineIntervals(str, Enum):
+    """Hyperliquid candle intervals. The monthly 1M interval is left out: it
+    has no fixed length."""
+
+    ONE_MINUTE = "1m"
+    THREE_MINUTES = "3m"
+    FIVE_MINUTES = "5m"
+    FIFTEEN_MINUTES = "15m"
+    THIRTY_MINUTES = "30m"
+    ONE_HOUR = "1h"
+    TWO_HOURS = "2h"
+    FOUR_HOURS = "4h"
+    EIGHT_HOURS = "8h"
+    TWELVE_HOURS = "12h"
+    ONE_DAY = "1d"
+    THREE_DAYS = "3d"
+    ONE_WEEK = "1w"
+
+    def to_minutes(self) -> int:
+        number, unit = int(self.value[:-1]), self.value[-1]
+        return number * {"m": 1, "h": 60, "d": 1440, "w": 10080}[unit]
+
+    @classmethod
+    def from_minutes(cls, minutes: int) -> "HyperliquidKlineIntervals":
+        for interval in cls:
+            if interval.to_minutes() == minutes:
+                return interval
+        raise ValueError(f"Hyperliquid has no {minutes} minute candle")
+
+    @classmethod
+    def from_kucoin(
+        cls, kucoin_interval: "KucoinKlineIntervals | str"
+    ) -> "HyperliquidKlineIntervals":
+        """Translate a KuCoin interval (such as 15min) to the Hyperliquid one."""
+        return cls.from_minutes(KucoinKlineIntervals(kucoin_interval).to_minutes())
+
+    def get_ms(self) -> int:
+        return self.to_minutes() * 60 * 1000
+
+
 class AutotradeSettingsDocument(str, Enum):
     settings = "autotrade_settings"
 
@@ -436,10 +502,22 @@ class QuoteAssets(str, Enum):
         return [asset for asset in cls if asset.is_fiat()]
 
 
+class FiatCurrency(str, Enum):
+    """
+    Currencies that autotrade settings accept as the Binbot fiat: the currency
+    that funds bots and that balances are totalled in. These are stablecoins,
+    not the bank currencies that `QuoteAssets.is_fiat` checks.
+    """
+
+    USDT = "USDT"
+    USDC = "USDC"
+
+
 class ExchangeId(str, Enum):
     KUCOIN = "kucoin"
     BINANCE = "binance"
     OKX = "okx"
+    HYPERLIQUID = "hyperliquid"
 
 
 class MarketDominance(str, Enum):
