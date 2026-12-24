@@ -573,6 +573,29 @@ class TestOrderState:
         assert len(fills) == 2001
         assert api.info.user_fills_by_time.call_args_list[1].args[1] == 1999
 
+    def test_unknown_order_status_falls_back_to_recent_fills(self, api: Any) -> None:
+        # The status endpoint no longer knows the order; its fill is recent.
+        api.info.query_order_by_oid.return_value = {"status": "unknownOid"}
+        api.info.user_fills.return_value = [
+            fill(tid=1, sz="2", px="100", time=7),
+            fill(tid=2, oid=222, sz="5", px="90", time=8),
+        ]
+
+        assert api.get_order_execution("111", "BTC") == (2, 100, 7)
+
+    def test_unknown_order_in_a_full_fill_window_has_no_confirmed_price(
+        self, api: Any
+    ) -> None:
+        # 2000 rows: older fills of the order may be outside the window.
+        api.info.query_order_by_oid.return_value = {"status": "unknownOid"}
+        other_orders = [fill(tid=n, oid=222, time=n) for n in range(1999)]
+        api.info.user_fills.return_value = [
+            fill(tid=5000, sz="2", px="100", time=9000),
+            *other_orders,
+        ]
+
+        assert api.get_order_execution("111", "BTC") == (2, 0, 0)
+
     def test_unknown_order_has_no_execution(self, api: Any) -> None:
         api.info.query_order_by_oid.return_value = {"status": "unknownOid"}
 
