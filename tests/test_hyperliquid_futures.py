@@ -10,7 +10,7 @@ from typing import Any
 from unittest.mock import Mock, patch
 
 import pytest
-from hyperliquid.utils.error import ClientError
+from hyperliquid.utils.error import ClientError, ServerError
 
 from pybinbot import (
     FuturesExchange,
@@ -871,6 +871,61 @@ class TestMarketData:
 
 
 class TestTransport:
+    def test_failed_sdk_load_raises_a_hyperliquid_error(self) -> None:
+        """Creating the SDK client sends requests; a refusal must not escape
+        as a raw SDK error."""
+        client: Any = HyperliquidFutures(
+            account_address=ACCOUNT,
+            rate_limiter=SimpleNamespace(wait=lambda weight: None),
+        )
+        with (
+            patch(
+                "pybinbot.apis.hyperliquid.rest.Info",
+                Mock(side_effect=ServerError(503, "busy")),
+            ),
+            patch("pybinbot.apis.hyperliquid.rest.time.sleep"),
+            pytest.raises(HyperliquidErrors, match="busy"),
+        ):
+            client.get_contract_spec("BTC")
+
+    def test_sdk_load_is_retried_and_a_failure_is_not_cached(self) -> None:
+        client: Any = HyperliquidFutures(
+            account_address=ACCOUNT,
+            rate_limiter=SimpleNamespace(wait=lambda weight: None),
+        )
+        loaded = SimpleNamespace(meta=Mock(return_value=META_MAIN))
+        info = Mock(side_effect=[ClientError(429, None, "slow down", {}), loaded])
+        with (
+            patch("pybinbot.apis.hyperliquid.rest.Info", info),
+            patch("pybinbot.apis.hyperliquid.rest.time.sleep"),
+        ):
+            assert client.info is loaded
+
+        failing: Any = HyperliquidFutures(
+            account_address=ACCOUNT,
+            rate_limiter=SimpleNamespace(wait=lambda weight: None),
+        )
+        refused = Mock(side_effect=[ClientError(422, None, "bad", {}), loaded])
+        with patch("pybinbot.apis.hyperliquid.rest.Info", refused):
+            with pytest.raises(HyperliquidErrors):
+                _ = failing.info
+            assert failing.info is loaded
+
+    def test_failed_exchange_load_raises_a_hyperliquid_error(self) -> None:
+        client: Any = HyperliquidFutures(
+            account_address=ACCOUNT,
+            api_private_key="0x" + "1" * 64,
+            rate_limiter=SimpleNamespace(wait=lambda weight: None),
+        )
+        with (
+            patch(
+                "pybinbot.apis.hyperliquid.rest.Exchange",
+                Mock(side_effect=ClientError(403, None, "forbidden", {})),
+            ),
+            pytest.raises(HyperliquidErrors, match="forbidden"),
+        ):
+            _ = client.exchange
+
     def test_client_creation_makes_no_request(self) -> None:
         with patch("pybinbot.apis.hyperliquid.rest.Info") as info:
             HyperliquidFutures(account_address=ACCOUNT)
