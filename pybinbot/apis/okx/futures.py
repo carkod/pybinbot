@@ -40,6 +40,7 @@ from pybinbot.models.futures_exchange import (
     ProtectiveOrder,
 )
 from pybinbot.models.order import OrderBase
+from pybinbot.shared.maths import stop_is_loss, to_float
 from pybinbot.shared.enums import (
     DealType,
     ExchangeId,
@@ -74,24 +75,10 @@ def _plain(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
-def _to_float(value: Any, default: float = 0.0) -> float:
-    if value in (None, ""):
-        return default
-    return float(value)
-
-
 def _to_int(value: Any, default: int = 0) -> int:
     if value in (None, ""):
         return default
     return int(float(value))
-
-
-def _stop_is_loss(side: OrderSide, stop: StopDirection) -> bool:
-    """A sell that fires on a fall, or a buy that fires on a rise, protects a
-    position. The opposite pairs take profit."""
-    return (side == OrderSide.sell and stop == StopDirection.down) or (
-        side == OrderSide.buy and stop == StopDirection.up
-    )
 
 
 class OkxFutures(OkxRest):
@@ -122,10 +109,10 @@ class OkxFutures(OkxRest):
         spec = ContractSpec(
             symbol=row["instId"],
             settle_currency=row["settleCcy"],
-            multiplier=_to_float(row["ctVal"]) * _to_float(row.get("ctMult"), 1.0),
-            lot_size=_to_float(row["lotSz"]),
-            min_size=_to_float(row["minSz"]),
-            tick_size=_to_float(row["tickSz"]),
+            multiplier=to_float(row["ctVal"]) * to_float(row.get("ctMult"), 1.0),
+            lot_size=to_float(row["lotSz"]),
+            min_size=to_float(row["minSz"]),
+            tick_size=to_float(row["tickSz"]),
             max_leverage=_to_int(row.get("lever")) or None,
         )
         self._specs[symbol] = (time(), spec)
@@ -165,13 +152,9 @@ class OkxFutures(OkxRest):
         if not rows:
             raise ValueError(f"No isolated margin risk tiers returned for {symbol}")
         contracts = position_notional / (self.get_mark_price(symbol) * spec.multiplier)
-        tiers = sorted(rows, key=lambda tier: _to_float(tier.get("minSz")))
+        tiers = sorted(rows, key=lambda tier: to_float(tier.get("minSz")))
         for tier in tiers:
-            if (
-                _to_float(tier.get("minSz"))
-                <= contracts
-                <= _to_float(tier.get("maxSz"))
-            ):
+            if to_float(tier.get("minSz")) <= contracts <= to_float(tier.get("maxSz")):
                 return _to_int(tier["maxLever"])
         return _to_int(tiers[-1]["maxLever"])
 
@@ -180,7 +163,7 @@ class OkxFutures(OkxRest):
     # ------------------------------------------------------------------
     def get_ticker_price(self, symbol: str) -> float:
         rows = self.call(self.market_api.get_ticker, symbol)
-        price = _to_float(rows[0].get("last")) if rows else 0.0
+        price = to_float(rows[0].get("last")) if rows else 0.0
         if price <= 0:
             raise ValueError(f"OKX ticker returned no valid price for {symbol}")
         return price
@@ -189,7 +172,7 @@ class OkxFutures(OkxRest):
         rows = self.call(
             self.public_api.get_mark_price, _inst_type(symbol), instId=symbol
         )
-        price = _to_float(rows[0].get("markPx")) if rows else 0.0
+        price = to_float(rows[0].get("markPx")) if rows else 0.0
         if price <= 0:
             raise ValueError(f"OKX mark price returned no valid value for {symbol}")
         return price
@@ -376,8 +359,8 @@ class OkxFutures(OkxRest):
         available = detail.get("availEq") or detail.get("availBal")
         return FuturesBalance(
             currency=currency,
-            available=_to_float(available),
-            equity=_to_float(detail.get("eq")),
+            available=to_float(available),
+            equity=to_float(detail.get("eq")),
         )
 
     def _normalize_position(self, row: dict[str, Any]) -> FuturesPosition | None:
@@ -385,18 +368,18 @@ class OkxFutures(OkxRest):
             raise NotImplementedError(
                 "OKX returned a hedge-mode position; only net_mode is supported"
             )
-        contracts = _to_float(row.get("pos"))
+        contracts = to_float(row.get("pos"))
         if contracts == 0:
             return None
         return FuturesPosition(
             symbol=row["instId"],
             side=Position.long if contracts > 0 else Position.short,
             quantity=abs(contracts),
-            entry_price=_to_float(row.get("avgPx")),
-            mark_price=_to_float(row.get("markPx")) or None,
-            leverage=_to_float(row.get("lever")) or None,
-            liquidation_price=_to_float(row.get("liqPx")) or None,
-            unrealised_pnl=_to_float(row.get("upl")),
+            entry_price=to_float(row.get("avgPx")),
+            mark_price=to_float(row.get("markPx")) or None,
+            leverage=to_float(row.get("lever")) or None,
+            liquidation_price=to_float(row.get("liqPx")) or None,
+            unrealised_pnl=to_float(row.get("upl")),
             opened_at=_to_int(row.get("cTime")) or None,
         )
 
@@ -611,7 +594,7 @@ class OkxFutures(OkxRest):
     ) -> OrderBase:
         self._prepare(symbol, leverage, reduce_only=True)
         client_id = self._client_id(client_oid)
-        prefix = "sl" if _stop_is_loss(side, stop) else "tp"
+        prefix = "sl" if stop_is_loss(side, stop) else "tp"
         params: dict[str, Any] = {
             "instId": symbol,
             "tdMode": "isolated",
@@ -713,10 +696,10 @@ class OkxFutures(OkxRest):
             side=OrderSide(row["side"].upper()),
             order_type="market" if ord_type == "market" else "limit",
             status=OrderStatus.map_from_okx_status(row.get("state", "")),
-            size=_to_float(row.get("sz")),
-            filled_size=_to_float(row.get("accFillSz")),
-            avg_price=_to_float(row.get("avgPx")),
-            price=_to_float(row.get("px")),
+            size=to_float(row.get("sz")),
+            filled_size=to_float(row.get("accFillSz")),
+            avg_price=to_float(row.get("avgPx")),
+            price=to_float(row.get("px")),
             reduce_only=str(row.get("reduceOnly")).lower() == "true",
             time_in_force=time_in_force,
             created_at=_to_int(row.get("cTime")),
@@ -725,8 +708,8 @@ class OkxFutures(OkxRest):
 
     def _algo_order(self, row: dict[str, Any]) -> ExchangeOrder:
         is_loss = bool(row.get("slTriggerPx"))
-        trigger = _to_float(row.get("slTriggerPx" if is_loss else "tpTriggerPx"))
-        limit = _to_float(row.get("slOrdPx" if is_loss else "tpOrdPx"))
+        trigger = to_float(row.get("slTriggerPx" if is_loss else "tpTriggerPx"))
+        limit = to_float(row.get("slOrdPx" if is_loss else "tpOrdPx"))
         order = ExchangeOrder(
             order_id=row["algoId"],
             client_oid=row.get("algoClOrdId") or None,
@@ -734,7 +717,7 @@ class OkxFutures(OkxRest):
             side=OrderSide(row["side"].upper()),
             order_type="market" if limit <= 0 else "limit",
             status=OrderStatus.map_from_okx_algo_state(row.get("state", "")),
-            size=_to_float(row.get("sz")),
+            size=to_float(row.get("sz")),
             price=max(limit, 0),
             reduce_only=str(row.get("reduceOnly")).lower() == "true",
             is_conditional=True,
@@ -820,10 +803,10 @@ class OkxFutures(OkxRest):
                         trade_id=row["tradeId"],
                         symbol=row["instId"],
                         side=OrderSide(row["side"].upper()),
-                        size=_to_float(row.get("fillSz")),
-                        price=_to_float(row.get("fillPx")),
+                        size=to_float(row.get("fillSz")),
+                        price=to_float(row.get("fillPx")),
                         # OKX reports a fee paid as a negative number.
-                        fee=-_to_float(row.get("fee")),
+                        fee=-to_float(row.get("fee")),
                         time=_to_int(row.get("fillTime") or row.get("ts")),
                     )
                 if len(rows) < CANDLE_PAGE_SIZE:
@@ -875,15 +858,15 @@ class OkxFutures(OkxRest):
                     continue
                 is_loss = bool(row.get("slTriggerPx"))
                 side = OrderSide(row["side"].upper())
-                limit = _to_float(row.get("slOrdPx" if is_loss else "tpOrdPx"))
+                limit = to_float(row.get("slOrdPx" if is_loss else "tpOrdPx"))
                 orders.append(
                     ProtectiveOrder(
                         order_id=row["algoId"],
                         client_oid=row.get("algoClOrdId") or None,
                         symbol=row["instId"],
                         side=side,
-                        size=_to_float(row.get("sz")),
-                        trigger_price=_to_float(
+                        size=to_float(row.get("sz")),
+                        trigger_price=to_float(
                             row.get("slTriggerPx" if is_loss else "tpTriggerPx")
                         ),
                         trigger_direction=(

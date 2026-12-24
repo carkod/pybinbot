@@ -1,4 +1,6 @@
+import re
 from enum import Enum
+from typing import Self
 from pydantic import BaseModel, field_validator
 
 
@@ -211,7 +213,60 @@ class TrendEnum(str, Enum):
     neutral = None
 
 
-class BinanceKlineIntervals(str, Enum):
+# Minutes in one unit of a kline interval, for every exchange's spelling:
+# 1m and 15min (minutes), 1h, 1H and 1hour, 1d, 1D and 1day, 1w, 1W and 1week,
+# and 1M or 1month, taken as 30 days. A month has no fixed length, so the
+# month is only an approximation.
+INTERVAL_UNIT_MINUTES = {
+    "m": 1,
+    "min": 1,
+    "h": 60,
+    "H": 60,
+    "hour": 60,
+    "d": 1440,
+    "D": 1440,
+    "day": 1440,
+    "w": 10080,
+    "W": 10080,
+    "week": 10080,
+    "M": 43200,
+    "month": 43200,
+}
+INTERVAL_PATTERN = re.compile(r"(\d+)([A-Za-z]+?)(utc)?")
+
+
+class BaseKlineIntervals(str, Enum):
+    """Methods that every exchange's kline interval enum shares.
+
+    It has no members: Python cannot extend an enum that has members, and
+    each exchange spells its intervals differently (1m, 15min, 1H, 1Dutc).
+    Each exchange enum inherits from this class and lists its own values.
+    """
+
+    def to_minutes(self) -> int:
+        match = INTERVAL_PATTERN.fullmatch(self.value)
+        if match is None or match[2] not in INTERVAL_UNIT_MINUTES:
+            raise ValueError(f"Unsupported interval format: {self.value}")
+        return int(match[1]) * INTERVAL_UNIT_MINUTES[match[2]]
+
+    def get_ms(self) -> int:
+        """Interval length in milliseconds."""
+        return self.to_minutes() * 60 * 1000
+
+    @classmethod
+    def from_minutes(cls, minutes: int) -> Self:
+        for interval in cls:
+            if interval.to_minutes() == minutes:
+                return interval
+        raise ValueError(f"{cls.__name__} has no {minutes} minute interval")
+
+    @classmethod
+    def from_kucoin(cls, kucoin_interval: "KucoinKlineIntervals | str") -> Self:
+        """Translate a KuCoin interval (such as 15min) to this exchange's."""
+        return cls.from_minutes(KucoinKlineIntervals(kucoin_interval).to_minutes())
+
+
+class BinanceKlineIntervals(BaseKlineIntervals):
     one_minute = "1m"
     three_minutes = "3m"
     five_minutes = "5m"
@@ -277,7 +332,7 @@ class BinanceKlineIntervals(str, Enum):
             "3m": 3 * 60 * 1000,
             "5m": 5 * 60 * 1000,
             "15m": 15 * 60 * 1000,
-            "30m": 30 * 1000,
+            "30m": 30 * 60 * 1000,
             "1h": 60 * 60 * 1000,
             "2h": 2 * 60 * 60 * 1000,
             "4h": 4 * 60 * 60 * 1000,
@@ -291,14 +346,8 @@ class BinanceKlineIntervals(str, Enum):
         }
         return interval_map.get(interval_str, 60 * 1000)  # Default to 1 minute
 
-    def get_ms(self) -> int:
-        """
-        Instance method to get interval duration in milliseconds
-        """
-        return self.get_interval_ms(self.value)
 
-
-class KucoinKlineIntervals(str, Enum):
+class KucoinKlineIntervals(BaseKlineIntervals):
     ONE_MINUTE = "1min"
     THREE_MINUTES = "3min"
     FIVE_MINUTES = "5min"
@@ -339,29 +388,6 @@ class KucoinKlineIntervals(str, Enum):
             )
         return interval_map[interval_str]
 
-    def to_minutes(self) -> int:
-        """
-        Convert enum value to total minutes.
-        """
-        value = self.value
-
-        if "min" in value:
-            return int(value.replace("min", ""))
-        if "hour" in value:
-            return int(value.replace("hour", "")) * 60
-        if "day" in value:
-            return int(value.replace("day", "")) * 60 * 24
-        if "week" in value:
-            return int(value.replace("week", "")) * 60 * 24 * 7
-
-        raise ValueError(f"Unsupported interval format: {value}")
-
-    def get_ms(self) -> int:
-        """
-        Instance method to get interval duration in milliseconds
-        """
-        return self.get_interval_ms(self.value)
-
 
 class TriggerPriceType(str, Enum):
     """Which price fires a conditional order."""
@@ -371,7 +397,7 @@ class TriggerPriceType(str, Enum):
     index_price = "INDEX"
 
 
-class OkxKlineIntervals(str, Enum):
+class OkxKlineIntervals(BaseKlineIntervals):
     """OKX bar names. Day, week and 6/12 hour bars use the UTC variants so they
     open at the same time as KuCoin bars."""
 
@@ -388,42 +414,8 @@ class OkxKlineIntervals(str, Enum):
     ONE_DAY = "1Dutc"
     ONE_WEEK = "1Wutc"
 
-    def to_minutes(self) -> int:
-        minutes = {
-            "1m": 1,
-            "3m": 3,
-            "5m": 5,
-            "15m": 15,
-            "30m": 30,
-            "1H": 60,
-            "2H": 120,
-            "4H": 240,
-            "6Hutc": 360,
-            "12Hutc": 720,
-            "1Dutc": 1440,
-            "1Wutc": 10080,
-        }
-        return minutes[self.value]
 
-    @classmethod
-    def from_minutes(cls, minutes: int) -> "OkxKlineIntervals":
-        for interval in cls:
-            if interval.to_minutes() == minutes:
-                return interval
-        raise ValueError(f"OKX has no {minutes} minute bar")
-
-    @classmethod
-    def from_kucoin(
-        cls, kucoin_interval: "KucoinKlineIntervals | str"
-    ) -> "OkxKlineIntervals":
-        """Translate a KuCoin interval (such as 15min) to the OKX bar."""
-        return cls.from_minutes(KucoinKlineIntervals(kucoin_interval).to_minutes())
-
-    def get_ms(self) -> int:
-        return self.to_minutes() * 60 * 1000
-
-
-class HyperliquidKlineIntervals(str, Enum):
+class HyperliquidKlineIntervals(BaseKlineIntervals):
     """Hyperliquid candle intervals. The monthly 1M interval is left out: it
     has no fixed length."""
 
@@ -440,27 +432,6 @@ class HyperliquidKlineIntervals(str, Enum):
     ONE_DAY = "1d"
     THREE_DAYS = "3d"
     ONE_WEEK = "1w"
-
-    def to_minutes(self) -> int:
-        number, unit = int(self.value[:-1]), self.value[-1]
-        return number * {"m": 1, "h": 60, "d": 1440, "w": 10080}[unit]
-
-    @classmethod
-    def from_minutes(cls, minutes: int) -> "HyperliquidKlineIntervals":
-        for interval in cls:
-            if interval.to_minutes() == minutes:
-                return interval
-        raise ValueError(f"Hyperliquid has no {minutes} minute candle")
-
-    @classmethod
-    def from_kucoin(
-        cls, kucoin_interval: "KucoinKlineIntervals | str"
-    ) -> "HyperliquidKlineIntervals":
-        """Translate a KuCoin interval (such as 15min) to the Hyperliquid one."""
-        return cls.from_minutes(KucoinKlineIntervals(kucoin_interval).to_minutes())
-
-    def get_ms(self) -> int:
-        return self.to_minutes() * 60 * 1000
 
 
 class AutotradeSettingsDocument(str, Enum):

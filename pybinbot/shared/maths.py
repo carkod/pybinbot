@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any, cast
 from warnings import deprecated
 
-from pybinbot.shared.enums import Position
+from pybinbot.shared.enums import OrderSide, Position, StopDirection
 
 # Native stop-limit: after the trigger, the exchange rests a reduce-only limit
 # this far past the stop price, so a fill never goes deeper into a wick.
@@ -20,6 +20,26 @@ def coerce_number(value: Any) -> float | None:
     if not math.isfinite(parsed):
         return None
     return parsed
+
+
+def to_float(value: Any, default: float = 0.0) -> float:
+    """Parse a number that an exchange sends as a string.
+
+    None or "" mean "not set" and give `default`. Any other value that is not
+    a number raises, so a broken payload is never read as 0 (unlike
+    coerce_number, which returns None for it).
+    """
+    if value in (None, ""):
+        return default
+    return float(value)
+
+
+def stop_is_loss(side: OrderSide, stop: StopDirection) -> bool:
+    """A sell that fires on a fall, or a buy that fires on a rise, protects a
+    position (stop loss). The opposite pairs take profit."""
+    return (side == OrderSide.sell and stop == StopDirection.down) or (
+        side == OrderSide.buy and stop == StopDirection.up
+    )
 
 
 def ema(values: list[float], span: int) -> list[float]:

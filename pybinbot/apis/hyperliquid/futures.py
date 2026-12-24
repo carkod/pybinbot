@@ -1,56 +1,44 @@
-"""Hyperliquid perpetuals client. Implements the FuturesExchange interface.
+"""Hyperliquid perpetuals account and trading. Implements the
+FuturesExchange interface.
 
-`symbol` is always the Hyperliquid coin name: BTC, kPEPE on the main DEX, or
-xyz:TSLA on the xyz HIP-3 DEX. Binbot reads it from `symbol_exchange`; this
-client never composes it.
+HyperliquidFutures adds account reads (balance, positions, orders, fills) and
+trading to the market data of HyperliquidFuturesPublic. Reads need the main
+account address; actions are signed by an API wallet key.
 
-Hyperliquid rules that differ from KuCoin and OKX, and how this client handles
-them:
-- Sizes are in coin units (szDecimals), so the multiplier is 1. A k-prefixed
-  coin such as kPEPE counts 1000 tokens as one unit.
-- Prices allow 5 significant figures and at most 6 - szDecimals decimals, so
-  the price step depends on the price (tick_size_at_price).
-- The smallest order is worth 10 USDC.
+Hyperliquid trading rules, and how this class handles them:
 - Leverage is set per coin with a separate signed action. Margin is isolated.
 - Stop loss and take profit orders always trigger on the mark price.
 - There is no market order: a market exit is an IOC limit order with a 5%
   price cap, as in the official SDK.
+- A limit price rounds toward the caller's side: a buy down, a sell up.
 - Client order ids are 16-byte hex strings (0x + 32 hex digits).
-- Reads need only the account address; actions are signed by an API wallet.
-- There is no open interest history and no FOK time in force.
+- There is no FOK time in force.
 """
 
 import logging
-from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from time import time
 from typing import Any
 from uuid import uuid4
 
 from hyperliquid.utils.types import Cloid
 
-from pybinbot.apis.hyperliquid.rest import (
-    INFO_WEIGHT,
-    LIGHT_INFO_WEIGHT,
-    HyperliquidRest,
+from pybinbot.apis.hyperliquid.exceptions import HyperliquidAccountErrors
+from pybinbot.apis.hyperliquid.futures_public import (
+    MAX_PAGES,
+    HyperliquidFuturesPublic,
 )
-from pybinbot.models.derivatives import (
-    FundingRateHistoryPoint,
-    OpenInterestHistoryPoint,
-)
+from pybinbot.apis.hyperliquid.helpers import dex_of, side_from_code
+from pybinbot.apis.hyperliquid.rest import LIGHT_INFO_WEIGHT
 from pybinbot.models.futures_exchange import (
-    ContractSpec,
     ExchangeOrder,
     Fill,
     FuturesBalance,
     FuturesPosition,
-    OrderBookSnapshot,
     ProtectiveOrder,
 )
 from pybinbot.models.order import OrderBase
 from pybinbot.shared.enums import (
     DealType,
-    ExchangeId,
-    HyperliquidKlineIntervals,
     OrderSide,
     OrderStatus,
     Position,
@@ -58,353 +46,26 @@ from pybinbot.shared.enums import (
     TimeInForce,
     TriggerPriceType,
 )
-from pybinbot.shared.maths import decimal_places, tick_size_at_price
+from pybinbot.shared.maths import stop_is_loss, to_float
 
-Kline = list[int | float]
-
-PRICE_SIGNIFICANT_FIGURES = 5
-PERP_MAX_DECIMALS = 6
-MIN_ORDER_VALUE = 10.0
 MARKET_SLIPPAGE = 0.05
-SPEC_TTL_SECONDS = 3600
-FUNDING_PAGE_SIZE = 500
-MAX_PAGES = 20
-CANDLE_ITEMS_PER_WEIGHT = 60
 FILLS_WEIGHT = 120  # userFills adds 1 per 20 fills, up to 2000 fills
 FILLS_PAGE_SIZE = 2000
 FILL_SIZE_TOLERANCE = 1e-9
 TIME_IN_FORCE = {TimeInForce.gtc: "Gtc", TimeInForce.ioc: "Ioc"}
 
 
-def dex_of(symbol: str) -> str:
-    """The perp DEX of a coin name: "" for the main DEX, "xyz" for xyz:TSLA."""
-    return symbol.split(":", 1)[0] if ":" in symbol else ""
-
-
-def _to_float(value: Any, default: float = 0.0) -> float:
-    if value in (None, ""):
-        return default
-    return float(value)
-
-
-def _stop_is_loss(side: OrderSide, stop: StopDirection) -> bool:
-    """A sell that fires on a fall, or a buy that fires on a rise, protects a
-    position. The opposite pairs take profit."""
-    return (side == OrderSide.sell and stop == StopDirection.down) or (
-        side == OrderSide.buy and stop == StopDirection.up
-    )
-
-
-def _side(value: str) -> OrderSide:
-    """Hyperliquid writes B for a buy and A (ask) for a sell."""
-    return OrderSide.buy if value == "B" else OrderSide.sell
-
-
-class HyperliquidFutures(HyperliquidRest):
-    exchange_id = ExchangeId.HYPERLIQUID
-
+class HyperliquidFutures(HyperliquidFuturesPublic):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._metas: dict[str, tuple[float, dict[str, Any]]] = {}
-        self._token_names: dict[int, str] | None = None
         self._account_verified = False
-
-    # ------------------------------------------------------------------
-    # Contract rules
-    # ------------------------------------------------------------------
-    def _meta(self, dex: str) -> dict[str, Any]:
-        cached = self._metas.get(dex)
-        if cached and time() - cached[0] < SPEC_TTL_SECONDS:
-            return cached[1]
-        meta = self.call(self.info.meta, dex=dex)
-        self._metas[dex] = (time(), meta)
-        return meta
-
-    def collateral_currency(self, dex: str) -> str:
-        """The currency a perp DEX settles in, from its collateralToken.
-
-        The main DEX and xyz use USDC; other HIP-3 DEXs use USDH, USDE or
-        USDT0. Positions, PnL and balances are grouped by this currency.
-        """
-        token = self._meta(dex).get("collateralToken")
-        if self._token_names is None:
-            spot = self.call(self.info.spot_meta)
-            self._token_names = {
-                int(row["index"]): str(row["name"]) for row in spot["tokens"]
-            }
-        if token is None or int(token) not in self._token_names:
-            raise ValueError(
-                f"Hyperliquid DEX {dex or 'main'!r} has an unknown collateral token "
-                f"{token!r}"
-            )
-        return self._token_names[int(token)]
-
-    def _asset(self, symbol: str) -> dict[str, Any]:
-        for asset in self._meta(dex_of(symbol))["universe"]:
-            if asset["name"] == symbol:
-                if asset.get("isDelisted"):
-                    raise ValueError(f"Hyperliquid {symbol} is delisted")
-                return asset
-        raise ValueError(f"Hyperliquid has no perp {symbol}")
-
-    def get_contract_spec(self, symbol: str) -> ContractSpec:
-        asset = self._asset(symbol)
-        size_decimals = int(asset["szDecimals"])
-        lot = 10.0**-size_decimals
-        return ContractSpec(
-            symbol=symbol,
-            settle_currency=self.collateral_currency(dex_of(symbol)),
-            multiplier=1.0,
-            lot_size=lot,
-            min_size=lot,
-            tick_size=10.0 ** -(PERP_MAX_DECIMALS - size_decimals),
-            max_leverage=int(asset["maxLeverage"]),
-            price_significant_figures=PRICE_SIGNIFICANT_FIGURES,
-            min_notional=MIN_ORDER_VALUE,
-        )
-
-    def _format_size(
-        self, symbol: str, size: float, price: float, reduce_only: bool
-    ) -> float:
-        """Round down to szDecimals. An opening order must be worth at least
-        10 USDC; Hyperliquid refuses smaller ones."""
-        spec = self.get_contract_spec(symbol)
-        lot = Decimal(str(spec.lot_size))
-        rounded = (Decimal(str(size)) / lot).to_integral_value(
-            rounding=ROUND_DOWN
-        ) * lot
-        if rounded <= 0:
-            raise ValueError(
-                f"Size {size} is below the {symbol} lot size of {spec.lot_size}"
-            )
-        if not reduce_only and float(rounded) * price < spec.min_notional:
-            raise ValueError(
-                f"Order value {float(rounded) * price:.2f} is below the "
-                f"{symbol} minimum of {spec.min_notional} {spec.settle_currency}"
-            )
-        return float(rounded)
-
-    def _format_price(
-        self, symbol: str, price: float, rounding: str = ROUND_HALF_UP
-    ) -> float:
-        """Round to a valid price: 5 significant figures and at most
-        6 - szDecimals decimals. The default is the nearest valid price, for
-        trigger prices. Executable limits use `_limit_price`. A price that is
-        already valid is never moved."""
-        spec = self.get_contract_spec(symbol)
-        tick = Decimal(
-            str(
-                tick_size_at_price(
-                    price,
-                    spec.tick_size,
-                    decimal_places(spec.tick_size),
-                    spec.price_significant_figures,
-                )
-            )
-        )
-        ticks = (Decimal(str(price)) / tick).to_integral_value(rounding=rounding)
-        return float(ticks * tick)
-
-    def _limit_price(self, symbol: str, side: OrderSide, price: float) -> float:
-        """A limit is the most a buy may pay or the least a sell may take, so
-        a buy rounds down and a sell rounds up. Rounding to the nearest price
-        could cross the caller's limit, or widen a market exit's cap."""
-        rounding = ROUND_FLOOR if side == OrderSide.buy else ROUND_CEILING
-        return self._format_price(symbol, price, rounding)
-
-    def get_max_allowed_leverage(self, symbol: str, position_notional: float) -> int:
-        """Highest leverage for a position of this notional. Tiered markets
-        lower it above a notional bound; the others use maxLeverage."""
-        asset = self._asset(symbol)
-        tables = dict(self._meta(dex_of(symbol)).get("marginTables") or [])
-        table = tables.get(asset.get("marginTableId"))
-        if not table:
-            return int(asset["maxLeverage"])
-        leverage = int(asset["maxLeverage"])
-        for tier in sorted(
-            table["marginTiers"], key=lambda tier: float(tier["lowerBound"])
-        ):
-            if float(tier["lowerBound"]) <= position_notional:
-                leverage = int(tier["maxLeverage"])
-        return leverage
-
-    # ------------------------------------------------------------------
-    # Market data
-    # ------------------------------------------------------------------
-    def get_ticker_price(self, symbol: str) -> float:
-        """The mid price. Hyperliquid has no last-trade ticker; the mid is
-        the cheapest live price (allMids, weight 2)."""
-        mids = self.call(self.info.all_mids, dex_of(symbol), weight=LIGHT_INFO_WEIGHT)
-        price = _to_float(mids.get(symbol))
-        if price <= 0:
-            raise ValueError(f"Hyperliquid returned no valid mid price for {symbol}")
-        return price
-
-    def get_asset_contexts(self, dex: str = "") -> dict[str, dict[str, Any]]:
-        """Mark price, funding, open interest and 24h volume of every live
-        perp on one DEX, in one request (weight 20)."""
-        meta, contexts = self.call(
-            self.info.post, "/info", {"type": "metaAndAssetCtxs", "dex": dex}
-        )
-        return {
-            asset["name"]: context
-            for asset, context in zip(meta["universe"], contexts)
-            if not asset.get("isDelisted")
-        }
-
-    def get_mark_price(self, symbol: str) -> float:
-        context = self.get_asset_contexts(dex_of(symbol)).get(symbol) or {}
-        price = _to_float(context.get("markPx"))
-        if price <= 0:
-            raise ValueError(f"Hyperliquid returned no valid mark price for {symbol}")
-        return price
-
-    def get_order_book(self, symbol: str, depth: int = 20) -> OrderBookSnapshot:
-        """Best levels first. Hyperliquid returns at most 20 per side."""
-        book = self.call(self.info.l2_snapshot, symbol, weight=LIGHT_INFO_WEIGHT)
-        bids, asks = book.get("levels") or [[], []]
-        return OrderBookSnapshot(
-            symbol=symbol,
-            bids=[(float(level["px"]), float(level["sz"])) for level in bids[:depth]],
-            asks=[(float(level["px"]), float(level["sz"])) for level in asks[:depth]],
-            timestamp=int(book.get("time") or 0),
-        )
-
-    def get_open_interest(self, symbol: str) -> str:
-        context = self.get_asset_contexts(dex_of(symbol)).get(symbol) or {}
-        if context.get("openInterest") in (None, ""):
-            raise ValueError(f"open_interest not available for symbol {symbol}")
-        return str(context["openInterest"])
-
-    def get_open_interest_history(
-        self,
-        symbol: str,
-        *,
-        start_at: int | None = None,
-        end_at: int | None = None,
-    ) -> list[OpenInterestHistoryPoint]:
-        raise NotImplementedError("Hyperliquid has no open interest history endpoint")
-
-    def get_public_funding_history(
-        self, symbol: str, start_at: int, end_at: int
-    ) -> list[FundingRateHistoryPoint]:
-        """Settled hourly funding rates, oldest first."""
-        if not symbol.strip():
-            raise ValueError("symbol must not be empty")
-        if start_at > end_at:
-            raise ValueError("start_at must be less than or equal to end_at")
-        points: dict[int, FundingRateHistoryPoint] = {}
-        page_start = start_at
-        for _ in range(MAX_PAGES):
-            rows = self.call(
-                self.info.funding_history,
-                symbol,
-                page_start,
-                end_at,
-                weight=INFO_WEIGHT + FUNDING_PAGE_SIZE // 20,
-            )
-            for row in rows:
-                funding_time = int(row["time"])
-                if start_at <= funding_time <= end_at:
-                    points[funding_time] = FundingRateHistoryPoint(
-                        symbol=symbol,
-                        funding_rate=float(row["fundingRate"]),
-                        timepoint=funding_time,
-                    )
-            if len(rows) < FUNDING_PAGE_SIZE:
-                break
-            page_start = max(int(row["time"]) for row in rows) + 1
-        return [points[key] for key in sorted(points)]
-
-    def _candles(
-        self,
-        symbol: str,
-        interval: HyperliquidKlineIntervals,
-        start_ms: int,
-        end_ms: int,
-    ) -> list[dict[str, Any]]:
-        expected = max((end_ms - start_ms) // interval.get_ms(), 1)
-        return self.call(
-            self.info.candles_snapshot,
-            symbol,
-            interval.value,
-            start_ms,
-            end_ms,
-            weight=INFO_WEIGHT + expected // CANDLE_ITEMS_PER_WEIGHT,
-        )
-
-    def get_completed_klines(
-        self, symbol: str, minutes: int, count: int, now_ms: int
-    ) -> list[Kline]:
-        """The `count` newest candles that closed before `now_ms`, oldest
-        first: [open_time_ms, open, high, low, close, volume, turnover].
-
-        Volume is in coin units. Hyperliquid candles carry no quote turnover,
-        so turnover is estimated as volume * (high + low + close) / 3.
-        Hyperliquid keeps only the newest 5000 candles.
-        """
-        interval = HyperliquidKlineIntervals.from_minutes(minutes)
-        interval_ms = interval.get_ms()
-        rows = self._candles(
-            symbol, interval, now_ms - (count + 2) * interval_ms, now_ms
-        )
-        by_open: dict[int, Kline] = {}
-        for row in rows:
-            open_time = int(row["t"])
-            if open_time + interval_ms > now_ms:
-                continue
-            high, low, close = float(row["h"]), float(row["l"]), float(row["c"])
-            volume = float(row["v"])
-            by_open[open_time] = [
-                open_time,
-                float(row["o"]),
-                high,
-                low,
-                close,
-                volume,
-                volume * (high + low + close) / 3,
-            ]
-        return [by_open[key] for key in sorted(by_open)][-count:]
-
-    def get_klines(
-        self,
-        symbol: str,
-        interval: HyperliquidKlineIntervals | str,
-        limit: int = 500,
-        start_time: int | None = None,
-        end_time: int | None = None,
-    ) -> list[Kline]:
-        """Candles in Binance-compatible form, oldest first, including the
-        candle that is still open:
-        [open_time_ms, open, high, low, close, volume, close_time_ms]."""
-        try:
-            bar = HyperliquidKlineIntervals(interval)
-        except ValueError:
-            bar = HyperliquidKlineIntervals.from_kucoin(interval)
-        interval_ms = bar.get_ms()
-        end_ms = end_time if end_time is not None else int(time() * 1000)
-        start_ms = (
-            start_time if start_time is not None else end_ms - limit * interval_ms
-        )
-        klines: dict[int, Kline] = {}
-        for row in self._candles(symbol, bar, start_ms, end_ms):
-            open_time = int(row["t"])
-            klines[open_time] = [
-                open_time,
-                float(row["o"]),
-                float(row["h"]),
-                float(row["l"]),
-                float(row["c"]),
-                float(row["v"]),
-                open_time + interval_ms - 1,
-            ]
-        return [klines[key] for key in sorted(klines)][-limit:]
 
     # ------------------------------------------------------------------
     # Account
     # ------------------------------------------------------------------
     def verify_account(self) -> dict[str, Any]:
         """Fail closed unless the credentials are safe and supported.
+        Raises HyperliquidAccountErrors; retrying does not help.
 
         - The signing key must be an API wallet, not the main wallet's key.
         - That API wallet must be approved for this account.
@@ -413,7 +74,7 @@ class HyperliquidFutures(HyperliquidRest):
         """
         agent = self.exchange.wallet.address
         if agent.lower() == self.account.lower():
-            raise NotImplementedError(
+            raise HyperliquidAccountErrors(
                 "The Hyperliquid signing key belongs to the account address. "
                 "Either the key is the main wallet's key (use an API wallet key "
                 "from the Hyperliquid app) or the account address is the API "
@@ -422,12 +83,12 @@ class HyperliquidFutures(HyperliquidRest):
         role = self.call(self.info.user_role, agent)
         approved_for = str((role.get("data") or {}).get("user", ""))
         if role.get("role") != "agent" or approved_for.lower() != self.account.lower():
-            raise NotImplementedError(
+            raise HyperliquidAccountErrors(
                 "The Hyperliquid API wallet is not approved for this account"
             )
         mode = self.call(self.info.query_user_abstraction_state, self.account)
         if mode != "unifiedAccount":
-            raise NotImplementedError(
+            raise HyperliquidAccountErrors(
                 f"Hyperliquid account must use unified mode, found {mode!r}"
             )
         self._account_verified = True
@@ -457,13 +118,13 @@ class HyperliquidFutures(HyperliquidRest):
         row: dict[str, Any] = next(
             (b for b in state.get("balances") or [] if b.get("coin") == currency), {}
         )
-        total = _to_float(row.get("total"))
+        total = to_float(row.get("total"))
         unrealised = sum(
             position.unrealised_pnl or 0 for position in self.list_positions(currency)
         )
         return FuturesBalance(
             currency=currency,
-            available=total - _to_float(row.get("hold")),
+            available=total - to_float(row.get("hold")),
             equity=total + unrealised,
         )
 
@@ -474,7 +135,7 @@ class HyperliquidFutures(HyperliquidRest):
         positions = []
         for row in state.get("assetPositions") or []:
             item = row["position"]
-            size = _to_float(item.get("szi"))
+            size = to_float(item.get("szi"))
             if size == 0:
                 continue
             leverage = item.get("leverage") or {}
@@ -483,11 +144,11 @@ class HyperliquidFutures(HyperliquidRest):
                     symbol=item["coin"],
                     side=Position.long if size > 0 else Position.short,
                     quantity=abs(size),
-                    entry_price=_to_float(item.get("entryPx")),
-                    mark_price=_to_float(item.get("positionValue")) / abs(size),
-                    leverage=_to_float(leverage.get("value")) or None,
-                    liquidation_price=_to_float(item.get("liquidationPx")) or None,
-                    unrealised_pnl=_to_float(item.get("unrealizedPnl")),
+                    entry_price=to_float(item.get("entryPx")),
+                    mark_price=to_float(item.get("positionValue")) / abs(size),
+                    leverage=to_float(leverage.get("value")) or None,
+                    liquidation_price=to_float(item.get("liquidationPx")) or None,
+                    unrealised_pnl=to_float(item.get("unrealizedPnl")),
                 )
             )
         return positions
@@ -732,7 +393,7 @@ class HyperliquidFutures(HyperliquidRest):
                 "trigger": {
                     "triggerPx": trigger,
                     "isMarket": limit_price is None,
-                    "tpsl": "sl" if _stop_is_loss(side, stop) else "tp",
+                    "tpsl": "sl" if stop_is_loss(side, stop) else "tp",
                 }
             },
             reduce_only=True,
@@ -841,8 +502,8 @@ class HyperliquidFutures(HyperliquidRest):
         envelope = response["order"]
         row = envelope["order"]
         status_name = str(envelope.get("status", ""))
-        size = _to_float(row.get("origSz"))
-        filled = max(size - _to_float(row.get("sz")), 0.0)
+        size = to_float(row.get("origSz"))
+        filled = max(size - to_float(row.get("sz")), 0.0)
         status = OrderStatus.map_from_hyperliquid_status(status_name)
         oid = str(row["oid"])
         created_at = int(row.get("timestamp") or 0)
@@ -858,17 +519,17 @@ class HyperliquidFutures(HyperliquidRest):
             order_id=oid,
             client_oid=row.get("cloid") or None,
             symbol=row["coin"],
-            side=_side(row["side"]),
+            side=side_from_code(row["side"]),
             order_type="market" if "Market" in order_type_name else "limit",
             status=status,
             size=size,
             filled_size=filled,
             avg_price=avg_price,
-            price=_to_float(row.get("limitPx")),
+            price=to_float(row.get("limitPx")),
             reduce_only=bool(row.get("reduceOnly")),
             time_in_force={"Ioc": "IOC"}.get(str(row.get("tif")), "GTC"),
             is_conditional=bool(row.get("isTrigger")),
-            trigger_price=_to_float(row.get("triggerPx")),
+            trigger_price=to_float(row.get("triggerPx")),
             created_at=created_at,
             updated_at=int(envelope.get("statusTimestamp") or 0),
         )
@@ -912,10 +573,10 @@ class HyperliquidFutures(HyperliquidRest):
                 order_id=str(order_id),
                 trade_id=str(row["tid"]),
                 symbol=row["coin"],
-                side=_side(row["side"]),
-                size=_to_float(row.get("sz")),
-                price=_to_float(row.get("px")),
-                fee=_to_float(row.get("fee")),
+                side=side_from_code(row["side"]),
+                size=to_float(row.get("sz")),
+                price=to_float(row.get("px")),
+                fee=to_float(row.get("fee")),
                 time=int(row.get("time") or 0),
             )
         return list(fills.values())
@@ -961,15 +622,15 @@ class HyperliquidFutures(HyperliquidRest):
                 continue
             order_type_name = str(row.get("orderType", ""))
             is_loss = order_type_name.startswith("Stop")
-            side = _side(row["side"])
+            side = side_from_code(row["side"])
             orders.append(
                 ProtectiveOrder(
                     order_id=str(row["oid"]),
                     client_oid=row.get("cloid") or None,
                     symbol=row["coin"],
                     side=side,
-                    size=_to_float(row.get("sz")),
-                    trigger_price=_to_float(row.get("triggerPx")),
+                    size=to_float(row.get("sz")),
+                    trigger_price=to_float(row.get("triggerPx")),
                     trigger_direction=(
                         StopDirection.down
                         if (side == OrderSide.sell) == is_loss
@@ -978,7 +639,7 @@ class HyperliquidFutures(HyperliquidRest):
                     limit_price=(
                         None
                         if "Market" in order_type_name
-                        else _to_float(row.get("limitPx"))
+                        else to_float(row.get("limitPx"))
                     ),
                     created_at=int(row.get("timestamp") or 0),
                 )

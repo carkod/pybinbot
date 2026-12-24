@@ -36,6 +36,7 @@ from pybinbot.shared.timestamps import (
 )
 from pybinbot.shared.utils import convert_from_kucoin_symbol, convert_to_kucoin_symbol
 from pybinbot.shared.enums import (
+    BaseKlineIntervals,
     BinanceKlineIntervals,
     BinanceOrderModel,
     CloseConditions,
@@ -194,8 +195,12 @@ from pybinbot.apis.kucoin.futures import KucoinFutures
 from pybinbot.apis.okx.exceptions import OkxErrors
 from pybinbot.apis.okx.rest import OkxRest
 from pybinbot.apis.okx.futures import OkxFutures
-from pybinbot.apis.hyperliquid.exceptions import HyperliquidErrors
+from pybinbot.apis.hyperliquid.exceptions import (
+    HyperliquidAccountErrors,
+    HyperliquidErrors,
+)
 from pybinbot.apis.hyperliquid.rest import HyperliquidRateLimiter, HyperliquidRest
+from pybinbot.apis.hyperliquid.futures_public import HyperliquidFuturesPublic
 from pybinbot.apis.hyperliquid.futures import HyperliquidFutures
 from pybinbot.apis.futures_exchange import FuturesExchange
 from pybinbot.models.futures_exchange import (
@@ -362,6 +367,7 @@ __all__ = [
     "OrderSide",
     "OrderStatus",
     "TrendEnum",
+    "BaseKlineIntervals",
     "BinanceKlineIntervals",
     "KucoinKlineIntervals",
     "UserRoles",
@@ -387,8 +393,10 @@ __all__ = [
     "OkxRest",
     "OkxFutures",
     "HyperliquidErrors",
+    "HyperliquidAccountErrors",
     "HyperliquidRateLimiter",
     "HyperliquidRest",
+    "HyperliquidFuturesPublic",
     "HyperliquidFutures",
     "FuturesExchange",
     "ContractSpec",
