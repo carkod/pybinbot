@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any, cast
 from warnings import deprecated
 
-from pybinbot.shared.enums import Position
+from pybinbot.shared.enums import OrderSide, Position, StopDirection
 
 # Native stop-limit: after the trigger, the exchange rests a reduce-only limit
 # this far past the stop price, so a fill never goes deeper into a wick.
@@ -20,6 +20,26 @@ def coerce_number(value: Any) -> float | None:
     if not math.isfinite(parsed):
         return None
     return parsed
+
+
+def to_float(value: Any, default: float = 0.0) -> float:
+    """Parse a number that an exchange sends as a string.
+
+    None or "" mean "not set" and give `default`. Any other value that is not
+    a number raises, so a broken payload is never read as 0 (unlike
+    coerce_number, which returns None for it).
+    """
+    if value in (None, ""):
+        return default
+    return float(value)
+
+
+def stop_is_loss(side: OrderSide, stop: StopDirection) -> bool:
+    """A sell that fires on a fall, or a buy that fires on a rise, protects a
+    position (stop loss). The opposite pairs take profit."""
+    return (side == OrderSide.sell and stop == StopDirection.down) or (
+        side == OrderSide.buy and stop == StopDirection.up
+    )
 
 
 def ema(values: list[float], span: int) -> list[float]:
@@ -118,6 +138,32 @@ def resolve_tick_size(tick_size: float | str | None, price_precision: int) -> fl
     if tick_size is None:
         return 10**-price_precision
     return float(tick_size)
+
+
+def tick_size_at_price(
+    price: float,
+    tick_size: float | str | None,
+    price_precision: int,
+    price_significant_figures: int | None = None,
+) -> float:
+    """The exchange's price increment at ``price``.
+
+    Exchanges with a fixed tick (KuCoin) leave ``price_significant_figures``
+    unset and get ``resolve_tick_size``. Hyperliquid instead allows up to
+    ``price_significant_figures`` significant figures and at most
+    ``price_precision`` decimals, and always allows whole numbers, so the
+    increment grows with the price: 1 at 49,679 and 0.0001 at 1.2345.
+    Pass the result to ``floor_price_to_tick`` or ``ceil_price_to_tick``.
+    """
+    if price_significant_figures is None:
+        return resolve_tick_size(tick_size, price_precision)
+    if not math.isfinite(price) or price <= 0:
+        raise ValueError("Price must be positive")
+    magnitude = Decimal(str(price)).adjusted()
+    increment = Decimal(1).scaleb(magnitude - price_significant_figures + 1)
+    increment = min(increment, Decimal(1))
+    increment = max(increment, Decimal(1).scaleb(-price_precision))
+    return float(increment)
 
 
 def floor_price_to_tick(price: float, tick_size: float) -> float:

@@ -1,6 +1,6 @@
 """Exchange-neutral futures models.
 
-Every futures client (KuCoin, OKX) returns these, so deal logic never reads an
+Every futures client (KuCoin, OKX, Hyperliquid) returns these, so deal logic never reads an
 exchange SDK type. Quantities are in contracts. Prices are floats. Times are
 milliseconds since the Unix epoch.
 """
@@ -31,8 +31,22 @@ class ContractSpec(BaseModel):
         gt=0, description="Order size must be a multiple of this, in contracts"
     )
     min_size: float = Field(gt=0, description="Smallest order, in contracts")
-    tick_size: float = Field(gt=0, description="Price step")
+    tick_size: float = Field(
+        gt=0,
+        description=(
+            "Price step. With price_significant_figures set, this is the finest "
+            "step; the real step at a price comes from tick_size_at_price."
+        ),
+    )
     max_leverage: int | None = Field(default=None, ge=1)
+    price_significant_figures: int | None = Field(
+        default=None,
+        ge=1,
+        description="Most significant figures a price may have (Hyperliquid: 5)",
+    )
+    min_notional: float = Field(
+        default=0, ge=0, description="Smallest order value in the settle currency"
+    )
 
 
 class FuturesBalance(BaseModel):

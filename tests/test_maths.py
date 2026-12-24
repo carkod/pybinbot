@@ -209,3 +209,61 @@ def test_binance_precisions_normalise_padded_filters(monkeypatch):
 
     assert api._calculate_price_precision("BTCUSDT") == 2
     assert api._calculate_qty_precision("BTCUSDT") == 0
+
+
+@pytest.mark.parametrize(
+    ("price", "price_precision", "expected_floor"),
+    [
+        # Examples from Hyperliquid's tick and lot size rules (perps: 6 - szDecimals).
+        (1234.56, 1, 1234.5),  # 5 significant figures
+        (0.0012345, 6, 0.001234),  # szDecimals 0: no more than 6 decimals
+        (0.012345, 5, 0.01234),  # szDecimals 1: no more than 5 decimals
+        (123456.7, 1, 123456),  # whole numbers are always allowed
+        (49679.37, 1, 49679),
+    ],
+)
+def test_hyperliquid_prices_round_to_significant_figures_and_decimals(
+    price, price_precision, expected_floor
+):
+    tick = maths.tick_size_at_price(
+        price, None, price_precision, price_significant_figures=5
+    )
+
+    assert floor_price_to_tick(price, tick) == expected_floor
+
+
+def test_hyperliquid_stop_never_rounds_tighter_than_the_stop():
+    # A short's stop rounds up, a long's rounds down, at the price's own tick.
+    tick = maths.tick_size_at_price(2.34567, None, 4, price_significant_figures=5)
+
+    assert ceil_price_to_tick(2.34567, tick) == 2.3457
+    assert floor_price_to_tick(2.34567, tick) == 2.3456
+
+
+def test_fixed_tick_exchanges_keep_their_tick_at_every_price():
+    assert maths.tick_size_at_price(49679.37, 0.1, 1) == 0.1
+    assert maths.tick_size_at_price(0.5, None, 3) == 0.001
+
+
+def test_to_float_reads_unset_values_as_the_default():
+    assert maths.to_float(None) == 0.0
+    assert maths.to_float("", default=1.5) == 1.5
+    assert maths.to_float("0.0012") == 0.0012
+
+
+def test_to_float_never_reads_a_broken_value_as_zero():
+    with pytest.raises(ValueError):
+        maths.to_float("not-a-number")
+
+
+@pytest.mark.parametrize(
+    ("side", "stop", "is_loss"),
+    [
+        (maths.OrderSide.sell, maths.StopDirection.down, True),
+        (maths.OrderSide.buy, maths.StopDirection.up, True),
+        (maths.OrderSide.sell, maths.StopDirection.up, False),
+        (maths.OrderSide.buy, maths.StopDirection.down, False),
+    ],
+)
+def test_stop_direction_and_side_select_stop_loss_or_take_profit(side, stop, is_loss):
+    assert maths.stop_is_loss(side, stop) is is_loss

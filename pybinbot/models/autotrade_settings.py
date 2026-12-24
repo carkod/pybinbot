@@ -6,6 +6,7 @@ from pybinbot.shared.enums import (
     AutotradeSettingsDocument,
     CloseConditions,
     ExchangeId,
+    FiatCurrency,
 )
 
 
@@ -23,7 +24,7 @@ class AutotradeSettingsSchema(BaseModel):
     trailing_profit: float = Field(default=2.4)
     stop_loss: float = Field(default=0)
     take_profit: float = Field(default=2.3)
-    fiat: str = Field(default="USDT")
+    fiat: FiatCurrency = Field(default=FiatCurrency.USDT)
     max_request: int = Field(default=950)
     telegram_signals: bool = Field(default=True)
     max_active_autotrade_bots: int = Field(default=1)
