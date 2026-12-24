@@ -14,8 +14,10 @@ from hyperliquid.utils.error import ClientError
 
 from pybinbot import (
     FuturesExchange,
+    HyperliquidAccountErrors,
     HyperliquidErrors,
     HyperliquidFutures,
+    HyperliquidFuturesPublic,
     HyperliquidKlineIntervals,
     HyperliquidRateLimiter,
     OrderSide,
@@ -409,19 +411,21 @@ class TestAccountChecks:
     def test_main_wallet_key_is_refused(self, api: Any) -> None:
         api.exchange.wallet.address = ACCOUNT
 
-        with pytest.raises(NotImplementedError, match="belongs to the account address"):
+        with pytest.raises(
+            HyperliquidAccountErrors, match="belongs to the account address"
+        ):
             api.verify_account()
 
     def test_unapproved_api_wallet_is_refused(self, api: Any) -> None:
         api.info.user_role.return_value = {"role": "missing"}
 
-        with pytest.raises(NotImplementedError, match="not approved"):
+        with pytest.raises(HyperliquidAccountErrors, match="not approved"):
             api.verify_account()
 
     def test_standard_mode_account_is_refused(self, api: Any) -> None:
         api.info.query_user_abstraction_state.return_value = "disabled"
 
-        with pytest.raises(NotImplementedError, match="unified"):
+        with pytest.raises(HyperliquidAccountErrors, match="unified"):
             api.verify_account()
 
     def test_verified_account_reports_the_api_wallet_expiry(self, api: Any) -> None:
@@ -885,3 +889,26 @@ class TestTransport:
     def test_kline_intervals_map_minutes(self) -> None:
         assert HyperliquidKlineIntervals.from_minutes(60).value == "1h"
         assert HyperliquidKlineIntervals.from_kucoin("1day").value == "1d"
+
+
+def test_account_errors_are_hyperliquid_errors() -> None:
+    error = HyperliquidAccountErrors("not approved")
+
+    assert isinstance(error, HyperliquidErrors)
+    assert error.endpoint == "verify_account"
+
+
+def test_public_client_reads_market_data_without_credentials() -> None:
+    public: Any = HyperliquidFuturesPublic(
+        rate_limiter=SimpleNamespace(wait=lambda weight: None)
+    )
+    public.__dict__["info"] = SimpleNamespace(
+        meta=Mock(return_value=META_MAIN),
+        spot_meta=Mock(return_value=SPOT_META),
+        all_mids=Mock(return_value={"GALA": "0.000908"}),
+    )
+
+    assert public.get_contract_spec("GALA").max_leverage == 3
+    assert public.get_ticker_price("GALA") == 0.000908
+    assert not hasattr(public, "get_balance")
+    assert not isinstance(public, FuturesExchange)
