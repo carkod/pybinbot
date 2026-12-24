@@ -1,5 +1,3 @@
-import pytest
-from pydantic import ValidationError
 
 from pybinbot.models.autotrade_settings import AutotradeSettingsSchema
 from pybinbot.shared.enums import ExchangeId, FiatCurrency
@@ -20,10 +18,16 @@ def test_explicit_exchange_and_fiat_override_initial_defaults():
     assert settings.fiat == "USDC"
 
 
-def test_fiat_accepts_only_binbot_fiat_currencies():
+def test_binbot_fiat_currencies_are_usdt_and_usdc():
     assert [currency.value for currency in FiatCurrency] == ["USDT", "USDC"]
-    with pytest.raises(ValidationError):
-        AutotradeSettingsSchema(fiat="EUR")
+
+
+def test_a_stored_unsupported_fiat_still_loads():
+    """A setting saved before the restriction must keep loading; only new
+    writes are limited to FiatCurrency, by the settings writer."""
+    settings = AutotradeSettingsSchema.model_validate({"fiat": "EUR"})
+
+    assert settings.fiat == "EUR"
 
 
 def test_fiat_is_stored_as_the_plain_currency_code():

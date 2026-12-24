@@ -24,7 +24,13 @@ class AutotradeSettingsSchema(BaseModel):
     trailing_profit: float = Field(default=2.4)
     stop_loss: float = Field(default=0)
     take_profit: float = Field(default=2.3)
-    fiat: FiatCurrency = Field(default=FiatCurrency.USDT)
+    fiat: str = Field(
+        default=FiatCurrency.USDT.value,
+        description="Currency that funds bots. New values must be a FiatCurrency "
+        "member; the writer (binbot's settings endpoint) enforces that. Reads "
+        "accept any stored value, so a setting saved before the restriction "
+        "still loads.",
+    )
     max_request: int = Field(default=950)
     telegram_signals: bool = Field(default=True)
     max_active_autotrade_bots: int = Field(default=1)
