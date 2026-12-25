@@ -444,6 +444,8 @@ class TestNormalizedViews:
         api.batch_cancel_stop_loss_orders.assert_not_called()
 
     def test_fills_by_symbol_and_time_window(self, api: Any) -> None:
+        # One second either side of the fills' trade time (ms).
+        window_start, window_end = 1_699_999_999_000, 1_700_000_001_000
         api.get_fills = Mock(
             side_effect=[
                 GetTradeHistoryResp.from_dict(
@@ -459,7 +461,7 @@ class TestNormalizedViews:
             ]
         )
 
-        fills = api.list_fills("XBTUSDTM", start_at=10, end_at=20)
+        fills = api.list_fills("XBTUSDTM", start_at=window_start, end_at=window_end)
 
         assert [(f.order_id, f.trade_id, f.side) for f in fills] == [
             ("o1", "t1", OrderSide.buy),
@@ -471,11 +473,37 @@ class TestNormalizedViews:
         api.get_fills.assert_called_with(
             order_id=None,
             symbol="XBTUSDTM",
-            start_at=10,
-            end_at=20,
+            start_at=window_start,
+            end_at=window_end,
             current_page=2,
             page_size=100,
         )
+
+    def test_order_fills_outside_the_window_are_dropped(self, api: Any) -> None:
+        # KuCoin can ignore the window when an order id is set.
+        api.get_fills = Mock(
+            side_effect=[
+                GetTradeHistoryResp.from_dict(
+                    {
+                        "currentPage": 1,
+                        "totalPage": 2,
+                        "items": [fill_item(tradeTime=3_000_000_000)],
+                    }
+                ),
+                GetTradeHistoryResp.from_dict(
+                    {
+                        "currentPage": 2,
+                        "totalPage": 2,
+                        "items": [fill_item(tradeId="t2", tradeTime=1_000_000_000)],
+                    }
+                ),
+            ]
+        )
+
+        fills = api.list_fills("XBTUSDTM", "o1", start_at=500, end_at=2000)
+
+        # Page 1 is all outside the window; page 2 is still read.
+        assert [(f.trade_id, f.time) for f in fills] == [("t2", 1000)]
 
     def test_an_incomplete_fill_raises(self, api: Any) -> None:
         item = fill_item()

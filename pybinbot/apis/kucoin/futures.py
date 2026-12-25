@@ -1280,6 +1280,9 @@ class KucoinFutures(KucoinFuturesPublicApi):
         start_at: int | None = None,
         end_at: int | None = None,
     ) -> list[Fill]:
+        """Fills of one order, or of the symbol in a time window (ms). KuCoin
+        can ignore the window when an order id is set, so the window is also
+        checked here, on every page."""
         fills: dict[str, Fill] = {}
         page = 1
         while True:
@@ -1296,6 +1299,16 @@ class KucoinFutures(KucoinFuturesPublicApi):
                     continue
                 if fill.trade_id is None or fill.order_id is None or fill.side is None:
                     raise ValueError(f"KuCoin sent an incomplete fill: {fill!r}")
+                # trade_time is in nanoseconds
+                fill_time = (
+                    int(fill.trade_time) // 1_000_000
+                    if fill.trade_time
+                    else int(fill.created_at or 0)
+                )
+                if (start_at is not None and fill_time < start_at) or (
+                    end_at is not None and fill_time > end_at
+                ):
+                    continue
                 fills[str(fill.trade_id)] = Fill(
                     order_id=str(fill.order_id),
                     trade_id=str(fill.trade_id),
@@ -1304,12 +1317,7 @@ class KucoinFutures(KucoinFuturesPublicApi):
                     size=float(fill.size or 0),
                     price=float(fill.price or 0),
                     fee=float(fill.fee or 0),
-                    # trade_time is in nanoseconds
-                    time=(
-                        int(fill.trade_time) // 1_000_000
-                        if fill.trade_time
-                        else int(fill.created_at or 0)
-                    ),
+                    time=fill_time,
                     order_type=(
                         str(getattr(fill.order_type, "value", fill.order_type))
                         if fill.order_type is not None

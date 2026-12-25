@@ -61,6 +61,9 @@ CANCEL_ORDERS_BATCH = 20
 CANCEL_ALGOS_BATCH = 10
 SPEC_TTL_SECONDS = 3600
 MAX_PAGES = 20
+# OKX's recent-fills endpoint covers the last 3 days. A window that starts
+# inside the last 2 days needs no history read; the extra day is a margin.
+RECENT_FILLS_MS = 2 * 24 * 60 * 60 * 1000
 TRIGGER_PX_TYPE = {
     TriggerPriceType.trade_price: "last",
     TriggerPriceType.mark_price: "mark",
@@ -800,13 +803,21 @@ class OkxFutures(OkxRest):
         end_at: int | None = None,
     ) -> list[Fill]:
         """Fills of one normal order, or of the symbol in a time window (ms),
-        newest first. Recent fills come from the fills endpoint; older ones
-        from the three-month history, which has no time filter of its own."""
+        newest first. Recent fills (last 3 days) and the three-month history
+        are both read and merged by trade id, because a window or an order
+        can span both. History is skipped only when the window starts inside
+        the recent period."""
         fills: dict[str, Fill] = {}
         for recent, fetch in (
             (True, self.trade_api.get_fills),
             (False, self.trade_api.get_fills_history),
         ):
+            if (
+                not recent
+                and start_at is not None
+                and start_at >= int(time() * 1000) - RECENT_FILLS_MS
+            ):
+                break
             after = ""
             for _ in range(MAX_PAGES):
                 kwargs: dict[str, Any] = {
@@ -843,10 +854,12 @@ class OkxFutures(OkxRest):
                     )
                 if len(rows) < CANDLE_PAGE_SIZE:
                     break
+                # Rows come newest first: older pages are before the window.
+                oldest = _to_int(rows[-1].get("fillTime") or rows[-1].get("ts"))
+                if start_at is not None and oldest < start_at:
+                    break
                 after = rows[-1]["billId"]
-            if fills:
-                break
-        return list(fills.values())
+        return sorted(fills.values(), key=lambda fill: fill.time, reverse=True)
 
     def get_order_execution(
         self, order_id: str, symbol: str

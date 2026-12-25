@@ -5,6 +5,7 @@ machine.
 """
 
 from types import SimpleNamespace
+from time import time
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -607,20 +608,28 @@ def okx_fill(**overrides: Any) -> dict[str, Any]:
 
 
 class TestFills:
-    def test_fills_of_the_symbol_in_a_time_window(self, api: Any) -> None:
+    def test_a_window_merges_recent_fills_and_history(self, api: Any) -> None:
         api.trade_api.get_fills.return_value = ok(
             [
-                okx_fill(),
-                okx_fill(ordId="112", tradeId="t2", billId="b2", fillTime="6000"),
                 okx_fill(tradeId="t3", billId="b3", fillTime="9000"),
+                okx_fill(ordId="112", tradeId="t2", billId="b2", fillTime="6000"),
+            ]
+        )
+        # History repeats t2 and has an older fill of the same window.
+        api.trade_api.get_fills_history.return_value = ok(
+            [
+                okx_fill(ordId="112", tradeId="t2", billId="b2", fillTime="6000"),
+                okx_fill(tradeId="t1", billId="b1", fillTime="5600"),
+                okx_fill(tradeId="t0", billId="b0", fillTime="4000"),
             ]
         )
 
         fills = api.list_fills(SYMBOL, start_at=5500, end_at=8000)
 
-        # Every order's fills, but only those inside the window.
+        # Every order's fills inside the window, once each, newest first.
         assert [(f.order_id, f.trade_id, f.time) for f in fills] == [
-            ("112", "t2", 6000)
+            ("112", "t2", 6000),
+            ("111", "t1", 5600),
         ]
         params = api.trade_api.get_fills.call_args.kwargs
         assert (params["ordId"], params["begin"], params["end"]) == (
@@ -628,7 +637,37 @@ class TestFills:
             "5500",
             "8000",
         )
+
+    def test_an_order_spanning_both_endpoints_keeps_every_fill(self, api: Any) -> None:
+        api.trade_api.get_fills.return_value = ok([okx_fill(tradeId="t2")])
+        api.trade_api.get_fills_history.return_value = ok(
+            [okx_fill(tradeId="t2"), okx_fill(tradeId="t1", fillTime="1000")]
+        )
+
+        fills = api.list_fills(SYMBOL, order_id="111")
+
+        assert [f.trade_id for f in fills] == ["t2", "t1"]
+
+    def test_a_recent_window_does_not_read_history(self, api: Any) -> None:
+        start = int(time() * 1000) - 60 * 60 * 1000
+        api.trade_api.get_fills.return_value = ok(
+            [okx_fill(fillTime=str(start + 1000))]
+        )
+
+        assert len(api.list_fills(SYMBOL, start_at=start)) == 1
         api.trade_api.get_fills_history.assert_not_called()
+
+    def test_history_paging_stops_before_the_window(self, api: Any) -> None:
+        page = [
+            okx_fill(tradeId=f"t{i}", billId=f"b{i}", fillTime=str(5000 - i))
+            for i in range(100)
+        ]
+        api.trade_api.get_fills_history.return_value = ok(page)
+
+        api.list_fills(SYMBOL, start_at=4950)
+
+        # The page reaches past the window start, so no older page is read.
+        assert api.trade_api.get_fills_history.call_count == 1
 
     def test_an_incomplete_fill_raises(self, api: Any) -> None:
         api.trade_api.get_fills.return_value = ok([okx_fill(tradeId="")])
