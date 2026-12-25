@@ -40,6 +40,7 @@ ORDER_REJECTION_CODES = frozenset(
         "51028",  # contract under delivery
         "51100",  # below the minimum tradable amount
         "51101",  # exceeds the maximum pending order amount
+        "51112",  # close order larger than the available position
         "51119",  # insufficient balance
         "51120",  # quantity below the minimum
         "51121",  # quantity not a multiple of the lot size
@@ -50,6 +51,7 @@ ORDER_REJECTION_CODES = frozenset(
         "51202",  # market order exceeds the maximum amount
         "51250",  # algo order price out of range
         "51252",  # algo order amount out of range
+        "51261",  # exceeds the pending stop order limit
         "51277",  # take profit trigger price vs last price
         "51278",  # stop loss trigger price vs last price
         "51279",  # take profit trigger price vs last price

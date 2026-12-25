@@ -418,10 +418,14 @@ class TestOrders:
     def test_a_client_error_is_a_rejection_but_a_timeout_is_not(self, api: Any) -> None:
         api.exchange.order.side_effect = ClientError(422, None, "bad order", None)
 
-        with pytest.raises(HyperliquidOrderRejected):
+        with pytest.raises(HyperliquidOrderRejected) as rejected:
             api.place_futures_limit_order(
                 symbol="BTC", side=OrderSide.buy, size=0.002, leverage=3, price=49679
             )
+
+        # A bare HTTP error is a rejection, but not an explicit refusal.
+        assert rejected.value.status_code == 422
+        assert not rejected.value.refused
 
         api.exchange.order.side_effect = ClientError(408, None, "timeout", None)
 

@@ -234,7 +234,7 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
         except HyperliquidErrors as exc:
             if is_order_rejection(exc):
                 raise HyperliquidOrderRejected(
-                    exc.message, exc.endpoint, exc.status_code, refused=True
+                    exc.message, exc.endpoint, exc.status_code, refused=exc.refused
                 ) from exc
             raise
         if not statuses:
