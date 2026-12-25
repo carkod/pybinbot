@@ -515,6 +515,15 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
             trigger_price=to_float(row.get("triggerPx")),
             created_at=created_at,
             updated_at=int(envelope.get("statusTimestamp") or 0),
+            exchange_status=status_name,
+            is_active=status_name == "open",
+            triggered=(status_name == "triggered") if row.get("isTrigger") else None,
+            cancel_requested=status == OrderStatus.CANCELED,
+            closed_at=(
+                int(envelope.get("statusTimestamp") or 0) or None
+                if status_name not in ("open", "triggered")
+                else None
+            ),
         )
 
     def _order_status(
@@ -576,23 +585,38 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
         return rows
 
     def list_fills(
-        self, symbol: str, order_id: str, start_at: int | None = None
+        self,
+        symbol: str,
+        order_id: str | None = None,
+        *,
+        start_at: int | None = None,
+        end_at: int | None = None,
     ) -> list[Fill]:
-        """Fills of one order. Pass the order's creation time as `start_at`
-        to read its fills by time instead of from the newest 2000 only."""
-        return self._order_fills(self._fill_rows(start_at), symbol, order_id)
+        """Fills of one order, or of the symbol in a time window (ms). Pass
+        `start_at` (for an order, its creation time) to read fills by time
+        instead of from the newest 2000 only."""
+        return [
+            fill
+            for fill in self._order_fills(self._fill_rows(start_at), symbol, order_id)
+            if end_at is None or fill.time <= end_at
+        ]
 
     @staticmethod
     def _order_fills(
-        rows: list[dict[str, Any]], symbol: str, order_id: str
+        rows: list[dict[str, Any]], symbol: str, order_id: str | None
     ) -> list[Fill]:
-        """The fills of one order among raw account fills, once per trade."""
+        """The fills of one order (or every fill of the symbol when
+        `order_id` is None) among raw account fills, once per trade."""
         fills: dict[str, Fill] = {}
         for row in rows:
-            if str(row.get("oid")) != str(order_id) or row.get("coin") != symbol:
+            if row.get("coin") != symbol:
                 continue
+            if order_id is not None and str(row.get("oid")) != str(order_id):
+                continue
+            if row.get("tid") is None or row.get("oid") is None or not row.get("side"):
+                raise ValueError(f"Hyperliquid sent an incomplete fill: {row!r}")
             fills[str(row["tid"])] = Fill(
-                order_id=str(order_id),
+                order_id=str(row["oid"]),
                 trade_id=str(row["tid"]),
                 symbol=row["coin"],
                 side=side_from_code(row["side"]),
@@ -660,7 +684,7 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
     def list_protective_orders(self, symbol: str) -> list[ProtectiveOrder]:
         orders = []
         for row in self._open_orders(symbol):
-            if not row.get("isTrigger") or not row.get("reduceOnly"):
+            if not row.get("isTrigger"):
                 continue
             order_type_name = str(row.get("orderType", ""))
             is_loss = order_type_name.startswith("Stop")
@@ -683,6 +707,7 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
                         if "Market" in order_type_name
                         else to_float(row.get("limitPx"))
                     ),
+                    reduce_only=bool(row.get("reduceOnly")),
                     created_at=int(row.get("timestamp") or 0),
                 )
             )
@@ -691,17 +716,25 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
     # ------------------------------------------------------------------
     # Cancellation
     # ------------------------------------------------------------------
-    def cancel_order(self, symbol: str, order_id: str) -> None:
-        self.act(self.exchange.cancel, symbol, int(order_id))
+    def cancel_order(self, symbol: str, order_id: str) -> bool:
+        """True when Hyperliquid acknowledged it. A refused cancel raises."""
+        statuses = self.act(self.exchange.cancel, symbol, int(order_id))
+        return statuses[:1] == ["success"]
 
-    def _cancel_many(self, symbol: str, order_ids: list[str]) -> None:
+    def _cancel_many(self, symbol: str, order_ids: list[str]) -> list[str]:
+        """The ids Hyperliquid acknowledged; statuses come back in order."""
         if not order_ids:
-            return
-        self.act(
+            return []
+        statuses = self.act(
             self.exchange.bulk_cancel,
             [{"coin": symbol, "oid": int(order_id)} for order_id in order_ids],
             batch_length=len(order_ids),
         )
+        return [
+            order_id
+            for order_id, status in zip(order_ids, statuses)
+            if status == "success"
+        ]
 
     def cancel_all_futures_orders(self, symbol: str) -> list[str]:
         """Cancel every resting normal order. Trigger orders are not touched;
@@ -714,9 +747,12 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
         self._cancel_many(symbol, order_ids)
         return order_ids
 
-    def cancel_protective_orders(self, symbol: str, order_ids: list[str]) -> None:
-        self._cancel_many(symbol, order_ids)
+    def cancel_protective_orders(self, symbol: str, order_ids: list[str]) -> list[str]:
+        acknowledged = self._cancel_many(symbol, order_ids)
         if order_ids:
             logging.info(
-                "Cancelled %d Hyperliquid trigger orders on %s", len(order_ids), symbol
+                "Cancelled %d Hyperliquid trigger orders on %s",
+                len(acknowledged),
+                symbol,
             )
+        return acknowledged

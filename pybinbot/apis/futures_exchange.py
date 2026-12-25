@@ -161,18 +161,31 @@ class FuturesExchange(Protocol):
         Price and time are 0 when the fills are not confirmed."""
         ...
 
-    def list_fills(self, symbol: str, order_id: str) -> list[Fill]: ...
+    def list_fills(
+        self,
+        symbol: str,
+        order_id: str | None = None,
+        *,
+        start_at: int | None = None,
+        end_at: int | None = None,
+    ) -> list[Fill]:
+        """Fills of one order, or of the symbol in a time window (ms).
+        Raises on a fill the exchange sent incomplete."""
+        ...
 
-    def list_protective_orders(self, symbol: str) -> list[ProtectiveOrder]: ...
+    def list_protective_orders(self, symbol: str) -> list[ProtectiveOrder]:
+        """Every resting trigger order of the symbol. Check `reduce_only`."""
+        ...
 
-    def cancel_order(self, symbol: str, order_id: str) -> None:
-        """Cancel one normal order."""
+    def cancel_order(self, symbol: str, order_id: str) -> bool:
+        """Cancel one normal order. True when the exchange acknowledged it."""
         ...
 
     def cancel_all_futures_orders(self, symbol: str) -> list[str]:
         """Cancel every resting normal order. Returns the cancelled ids."""
         ...
 
-    def cancel_protective_orders(self, symbol: str, order_ids: list[str]) -> None:
-        """Cancel conditional orders by id."""
+    def cancel_protective_orders(self, symbol: str, order_ids: list[str]) -> list[str]:
+        """Cancel conditional orders by id. Returns the ids the exchange
+        acknowledged."""
         ...
