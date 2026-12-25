@@ -23,6 +23,7 @@ from uuid import uuid4
 from pybinbot.apis.okx.exceptions import (
     ALGO_NOT_FOUND_CODES,
     ORDER_NOT_FOUND_CODES,
+    OkxAccountErrors,
     OkxErrors,
 )
 from pybinbot.apis.okx.rest import OkxRest
@@ -343,7 +344,7 @@ class OkxFutures(OkxRest):
         rows = self.call(self.account_api.get_account_config)
         config: dict[str, Any] = rows[0] if rows else {}
         if config.get("posMode") != "net_mode":
-            raise NotImplementedError(
+            raise OkxAccountErrors(
                 "OKX account must use net_mode (one-way) position mode, "
                 f"found {config.get('posMode')!r}"
             )
@@ -365,7 +366,7 @@ class OkxFutures(OkxRest):
 
     def _normalize_position(self, row: dict[str, Any]) -> FuturesPosition | None:
         if row.get("posSide") in ("long", "short"):
-            raise NotImplementedError(
+            raise OkxAccountErrors(
                 "OKX returned a hedge-mode position; only net_mode is supported"
             )
         contracts = to_float(row.get("pos"))
