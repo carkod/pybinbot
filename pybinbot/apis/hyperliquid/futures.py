@@ -481,29 +481,12 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
         its fills carry the same order id; confirm that on a live order
         before relying on it.
         """
-        if order_id is None and client_oid is None:
-            raise ValueError("order_id or client_oid is required")
-        if order_id is not None:
-            response = self.call(
-                self.info.query_order_by_oid,
-                self.account,
-                int(order_id),
-                weight=LIGHT_INFO_WEIGHT,
-            )
-        else:
-            response = self.call(
-                self.info.query_order_by_cloid,
-                self.account,
-                self._cloid(client_oid),
-                weight=LIGHT_INFO_WEIGHT,
-            )
-        if response.get("status") != "order":
+        envelope = self._order_status(order_id, client_oid)
+        if envelope is None:
             return None
-        envelope = response["order"]
         row = envelope["order"]
         status_name = str(envelope.get("status", ""))
-        size = to_float(row.get("origSz"))
-        filled = max(size - to_float(row.get("sz")), 0.0)
+        size, filled = self._status_fill(row)
         status = OrderStatus.map_from_hyperliquid_status(status_name)
         oid = str(row["oid"])
         created_at = int(row.get("timestamp") or 0)
@@ -533,6 +516,38 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
             created_at=created_at,
             updated_at=int(envelope.get("statusTimestamp") or 0),
         )
+
+    def _order_status(
+        self, order_id: str | None, client_oid: str | None
+    ) -> dict[str, Any] | None:
+        """The raw order status ({"order": {...}, "status": ...}), or None
+        when Hyperliquid does not know the order."""
+        if order_id is None and client_oid is None:
+            raise ValueError("order_id or client_oid is required")
+        if order_id is not None:
+            response = self.call(
+                self.info.query_order_by_oid,
+                self.account,
+                int(order_id),
+                weight=LIGHT_INFO_WEIGHT,
+            )
+        else:
+            response = self.call(
+                self.info.query_order_by_cloid,
+                self.account,
+                self._cloid(client_oid),
+                weight=LIGHT_INFO_WEIGHT,
+            )
+        if response.get("status") != "order":
+            return None
+        return response["order"]
+
+    @staticmethod
+    def _status_fill(row: dict[str, Any]) -> tuple[float, float]:
+        """(order size, filled size) from an order status row. Hyperliquid
+        reports the remaining size, so the fill is origSz - sz."""
+        size = to_float(row.get("origSz"))
+        return size, max(size - to_float(row.get("sz")), 0.0)
 
     def _fill_rows(self, start_at: int | None) -> list[dict[str, Any]]:
         """Raw account fills. With `start_at`, every fill from that time on,
@@ -619,8 +634,8 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
         full window, older fills may be missing, so the quantity is kept and
         the price and time are 0.
         """
-        order = self.get_order(symbol, order_id=order_id)
-        if order is None:
+        envelope = self._order_status(order_id, None)
+        if envelope is None:
             rows = self._fill_rows(None)
             fills = self._order_fills(rows, symbol, order_id)
             quantity = sum(fill.size for fill in fills)
@@ -630,8 +645,12 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
             if len(rows) >= FILLS_PAGE_SIZE:
                 return quantity, 0, 0
             return quantity, notional / quantity, max(fill.time for fill in fills)
+        # One status read and one fill read; get_order would read the fills
+        # a second time.
+        row = envelope["order"]
+        _, filled = self._status_fill(row)
         return self._confirmed_fill(
-            symbol, order.order_id, order.filled_size, order.created_at
+            symbol, str(row["oid"]), filled, int(row.get("timestamp") or 0)
         )
 
     def _open_orders(self, symbol: str) -> list[dict[str, Any]]:

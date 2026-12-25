@@ -596,6 +596,15 @@ class TestOrderState:
 
         assert api.get_order_execution("111", "BTC") == (2, 0, 0)
 
+    def test_execution_reads_the_status_and_the_fills_once(self, api: Any) -> None:
+        api.info.query_order_by_oid.return_value = order_status("filled", sz="0.0")
+        api.info.user_fills_by_time.return_value = [fill(sz="0.002", px="100")]
+
+        api.get_order_execution("111", "BTC")
+
+        assert api.info.query_order_by_oid.call_count == 1
+        assert api.info.user_fills_by_time.call_count == 1
+
     def test_unknown_order_has_no_execution(self, api: Any) -> None:
         api.info.query_order_by_oid.return_value = {"status": "unknownOid"}
 
