@@ -470,6 +470,24 @@ class TestNormalizedViews:
         assert isinstance(caught.value, OrderRejected)
         assert isinstance(caught.value, RestError)
 
+    def test_a_repeated_client_id_is_not_an_order_rejection(self, api: Any) -> None:
+        # The first order with that id may exist and may still fill.
+        api.futures_order_api.add_order = Mock(
+            side_effect=kucoin_error("300018", "clientOid is repeated")
+        )
+
+        with pytest.raises(RestError) as caught:
+            api.place_futures_market_order(
+                symbol="XBTUSDTM",
+                side=OrderSide.sell,
+                size=1,
+                leverage=2,
+                client_oid="same-id",
+            )
+
+        assert not isinstance(caught.value, OrderRejected)
+        assert str(caught.value.response.code) == "300018"
+
     def test_a_server_error_is_not_an_order_rejection(self, api: Any) -> None:
         api.futures_order_api.add_order = Mock(
             side_effect=kucoin_error("500000", "Internal error")

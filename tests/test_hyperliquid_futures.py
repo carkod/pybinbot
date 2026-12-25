@@ -386,6 +386,52 @@ class TestOrders:
                 symbol="BTC", side=OrderSide.buy, size=0.002, leverage=3, price=49679
             )
 
+    def test_a_refused_action_envelope_is_a_rejection(self, api: Any) -> None:
+        api.exchange.order.return_value = {
+            "status": "err",
+            "response": "Insufficient margin to place order.",
+        }
+
+        with pytest.raises(HyperliquidOrderRejected) as caught:
+            api.place_futures_limit_order(
+                symbol="BTC", side=OrderSide.buy, size=0.002, leverage=3, price=49679
+            )
+
+        assert caught.value.refused
+
+    def test_an_unreadable_answer_is_not_a_rejection(self, api: Any) -> None:
+        # The SDK answers this when it cannot decode the body. The exchange
+        # may have applied the order, so nothing proves it was refused.
+        api.exchange.order.return_value = {
+            "error": "Could not parse JSON: <html>bad gateway</html>"
+        }
+
+        with pytest.raises(HyperliquidErrors) as caught:
+            api.place_futures_limit_order(
+                symbol="BTC", side=OrderSide.buy, size=0.002, leverage=3, price=49679
+            )
+
+        assert not isinstance(caught.value, OrderRejected)
+        assert not caught.value.refused
+        assert "Could not parse JSON" in caught.value.message
+
+    def test_a_client_error_is_a_rejection_but_a_timeout_is_not(self, api: Any) -> None:
+        api.exchange.order.side_effect = ClientError(422, None, "bad order", None)
+
+        with pytest.raises(HyperliquidOrderRejected):
+            api.place_futures_limit_order(
+                symbol="BTC", side=OrderSide.buy, size=0.002, leverage=3, price=49679
+            )
+
+        api.exchange.order.side_effect = ClientError(408, None, "timeout", None)
+
+        with pytest.raises(HyperliquidErrors) as caught:
+            api.place_futures_limit_order(
+                symbol="BTC", side=OrderSide.buy, size=0.002, leverage=3, price=49679
+            )
+
+        assert not isinstance(caught.value, OrderRejected)
+
     def test_a_server_error_is_not_a_rejection(self, api: Any) -> None:
         # The order may exist after a 5xx, so callers must not treat it as
         # refused.

@@ -292,8 +292,20 @@ class TestNormalOrders:
 
 
 class TestRejections:
+    @staticmethod
+    def item_failure(code: str, message: str) -> dict[str, Any]:
+        """The shape OKX answers a failed placement with: a top-level code 1
+        and the real error in the item's sCode."""
+        return {
+            "code": "1",
+            "msg": "All operations failed",
+            "data": [{"ordId": "", "clOrdId": "abc", "sCode": code, "sMsg": message}],
+        }
+
     def test_a_trading_rule_code_is_a_rejection(self, api: Any) -> None:
-        api.trade_api.place_order.return_value = failed("51008", "low margin")
+        api.trade_api.place_order.return_value = self.item_failure(
+            "51008", "low margin"
+        )
 
         with pytest.raises(OkxOrderRejected) as caught:
             api.place_futures_limit_order(
@@ -302,6 +314,30 @@ class TestRejections:
 
         assert isinstance(caught.value, OrderRejected)
         assert caught.value.code == "51008"
+
+    @pytest.mark.parametrize(
+        "code", ["51149", "51016", "51784", "51603", "51999", "50001"]
+    )
+    def test_a_code_that_leaves_the_order_unknown_is_not_a_rejection(
+        self, api: Any, code: str
+    ) -> None:
+        # 51149: the order timed out (neither success nor failure). 51016 and
+        # 51784: the client order id exists or is still being processed.
+        api.trade_api.place_order.return_value = self.item_failure(code, "unknown")
+
+        with pytest.raises(OkxErrors) as caught:
+            api.place_futures_limit_order(
+                symbol=SYMBOL,
+                side=OrderSide.buy,
+                size=5,
+                leverage=3,
+                price=100,
+                client_oid="abc",
+            )
+
+        assert not isinstance(caught.value, OrderRejected)
+        # The code is kept so the caller can reconcile the submitted id.
+        assert caught.value.code == code
 
     def test_a_service_code_is_not_a_rejection(self, api: Any) -> None:
         api.trade_api.place_algo_order.return_value = failed("50001", "down")
