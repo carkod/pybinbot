@@ -1,5 +1,5 @@
 """Hyperliquid's candle stream gives binquant the same trigger as KuCoin's:
-one queued kline per symbol per new candle."""
+one queued kline per subscription per new candle."""
 
 import asyncio
 import json
@@ -12,14 +12,17 @@ from aiohttp import WSMsgType
 from pybinbot import AsyncHyperliquidWebsocketClient, MarketType
 
 FIFTEEN_MINUTES_MS = 15 * 60_000
+ONE_MINUTE_MS = 60_000
 
 
-def candle(open_time: int, *, coin: str = "BTC", volume: str = "1.5") -> dict:
+def candle(
+    open_time: int, *, coin: str = "BTC", volume: str = "1.5", interval: str = "15m"
+) -> dict:
     return {
         "t": open_time,
         "T": open_time + FIFTEEN_MINUTES_MS - 1,
         "s": coin,
-        "i": "15m",
+        "i": interval,
         "o": "100",
         "c": "101",
         "h": "102",
@@ -67,6 +70,38 @@ def test_candles_are_tracked_per_symbol_and_empty_ones_are_skipped() -> None:
     assert [queue.get_nowait()["symbol"] for _ in range(queue.qsize())] == ["xyz:TSLA"]
 
 
+def test_a_one_minute_subscription_announces_every_minute() -> None:
+    queue: asyncio.Queue = asyncio.Queue()
+    client = AsyncHyperliquidWebsocketClient(queue)
+
+    for minute in range(3):
+        client.handle_message(message(candle(minute * ONE_MINUTE_MS, interval="1m")))
+    # A late update of an older candle is not a new one.
+    client.handle_message(message(candle(ONE_MINUTE_MS, interval="1m")))
+
+    queued = [queue.get_nowait()["open_time"] for _ in range(queue.qsize())]
+    assert queued == ["0", str(ONE_MINUTE_MS), str(2 * ONE_MINUTE_MS)]
+
+
+def test_two_intervals_of_one_coin_do_not_suppress_each_other() -> None:
+    queue: asyncio.Queue = asyncio.Queue()
+    client = AsyncHyperliquidWebsocketClient(queue)
+
+    # Both open at 15:00; the 1m stream is already past the 15m candle's open.
+    client.handle_message(message(candle(FIFTEEN_MINUTES_MS, interval="1m")))
+    client.handle_message(
+        message(candle(FIFTEEN_MINUTES_MS + ONE_MINUTE_MS, interval="1m"))
+    )
+    client.handle_message(message(candle(FIFTEEN_MINUTES_MS, interval="15m")))
+
+    queued = [queue.get_nowait()["open_time"] for _ in range(queue.qsize())]
+    assert queued == [
+        str(FIFTEEN_MINUTES_MS),
+        str(FIFTEEN_MINUTES_MS + ONE_MINUTE_MS),
+        str(FIFTEEN_MINUTES_MS),
+    ]
+
+
 class FakeWebsocket:
     def __init__(self, messages: list[str]) -> None:
         self.sent: list[dict] = []
@@ -93,10 +128,14 @@ class FakeWebsocket:
 
 
 class FakeSession:
-    def __init__(self, sockets: list[FakeWebsocket]) -> None:
+    def __init__(self, sockets: list[FakeWebsocket], failures: int = 0) -> None:
         self.sockets = sockets
+        self.failures = failures
 
     def ws_connect(self, url: str) -> FakeWebsocket:
+        if self.failures:
+            self.failures -= 1
+            raise ConnectionError("unreachable")
         if not self.sockets:
             raise asyncio.CancelledError
         return self.sockets.pop(0)
@@ -143,6 +182,43 @@ def test_a_dropped_connection_reconnects_and_subscribes_again() -> None:
     assert first.sent == expected
     assert second.sent == expected
     assert queue.qsize() == 2
+
+
+def test_a_long_outage_keeps_retrying_and_recovers() -> None:
+    """Doubling an exponent forever overflowed after 1,024 failures and ended
+    the feed; the delay must stay at the cap until the endpoint returns."""
+    queue: asyncio.Queue = asyncio.Queue()
+    client = AsyncHyperliquidWebsocketClient(queue)
+    delays: list[float] = []
+
+    async def no_wait(delay: float) -> None:
+        delays.append(delay)
+
+    async def run() -> None:
+        await client.subscribe_klines("BTC", "15min")
+        with (
+            patch(
+                "pybinbot.streaming.hyperliquid.hyperliquid_async_client"
+                ".aiohttp.ClientSession",
+                return_value=FakeSession(
+                    [FakeWebsocket([message(candle(0))])], failures=1100
+                ),
+            ),
+            patch(
+                "pybinbot.streaming.hyperliquid.hyperliquid_async_client.asyncio.sleep",
+                new=no_wait,
+            ),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await client.run_forever()
+
+    asyncio.run(run())
+
+    assert queue.qsize() == 1
+    assert len(delays) == 1101
+    assert max(delays) == delays[1099] == client.max_backoff
+    # The connection that worked resets the delay.
+    assert delays[-1] <= client.backoff_base + 1
 
 
 def test_one_connection_holds_at_most_a_thousand_subscriptions() -> None:
