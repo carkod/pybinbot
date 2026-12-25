@@ -8,11 +8,7 @@ import aiohttp
 from aiohttp import ClientWebSocketResponse, WSMsgType
 
 from pybinbot.models.signals import KlineProduceModel
-from pybinbot.shared.enums import (
-    HyperliquidKlineIntervals,
-    KucoinKlineIntervals,
-    MarketType,
-)
+from pybinbot.shared.enums import HyperliquidKlineIntervals, MarketType
 
 logger = logging.getLogger(__name__)
 
@@ -27,8 +23,8 @@ class AsyncHyperliquidWebsocketClient:
     """Hyperliquid futures candle stream for binquant.
 
     Gives the same trigger as AsyncKucoinWebsocketClient: one
-    KlineProduceModel per symbol on the queue for each new candle, which
-    tells binquant to load that symbol's candles and run its strategies.
+    KlineProduceModel on the queue for each new candle of a subscription,
+    which tells binquant to load that symbol's candles and run its strategies.
     `symbol` is Hyperliquid's own name for the market (BTC, kPEPE,
     xyz:TSLA).
 
@@ -48,17 +44,15 @@ class AsyncHyperliquidWebsocketClient:
         self,
         queue: asyncio.Queue,
         url: str = HYPERLIQUID_WS_URL,
-        interval: KucoinKlineIntervals = KucoinKlineIntervals.FIFTEEN_MINUTES,
         backoff_base: float = 0.75,
         max_backoff: float = 60,
     ) -> None:
         self.queue = queue
         self.url = url
-        self.interval = interval
         self.backoff_base = backoff_base
         self.max_backoff = max_backoff
-        self._emission_cooldown_ms = interval.get_ms()
-        self._last_emission: dict[str, int] = {}
+        # Open time of the newest candle queued, per (symbol, interval).
+        self._last_open_time: dict[tuple[str, str], int] = {}
         self._subscriptions: dict[tuple[str, str], dict[str, str]] = {}
         self._ws: ClientWebSocketResponse | None = None
 
@@ -97,12 +91,12 @@ class AsyncHyperliquidWebsocketClient:
 
     async def run_forever(self) -> None:
         """Stream until cancelled, reconnecting after any drop."""
-        retry = 0
+        backoff = self.backoff_base
         async with aiohttp.ClientSession() as session:
             while True:
                 try:
                     async with session.ws_connect(self.url) as ws:
-                        retry = 0
+                        backoff = self.backoff_base
                         await self._stream(ws)
                     logger.warning("Hyperliquid websocket closed; reconnecting")
                 except asyncio.CancelledError:
@@ -111,12 +105,12 @@ class AsyncHyperliquidWebsocketClient:
                     logger.error("Hyperliquid websocket error: %s", error)
                 finally:
                     self._ws = None
-                delay = min(
-                    self.backoff_base * 2**retry + random.uniform(0, 1),
-                    self.max_backoff,
+                await asyncio.sleep(
+                    min(backoff + random.uniform(0, 1), self.max_backoff)
                 )
-                retry += 1
-                await asyncio.sleep(delay)
+                # Doubles up to the cap and stays there, however long the
+                # outage lasts.
+                backoff = min(backoff * 2, self.max_backoff)
 
     async def _stream(self, ws: ClientWebSocketResponse) -> None:
         """Subscribe everything on a fresh connection, then read until it
@@ -150,16 +144,18 @@ class AsyncHyperliquidWebsocketClient:
             self.process_candle(message["data"])
 
     def process_candle(self, candle: dict[str, Any]) -> None:
-        """Queue the first update of each new candle of a symbol; updates of
-        a candle already announced, and candles with no volume, are skipped."""
+        """Queue the first update of each new candle of a subscription;
+        updates of a candle already announced, and candles with no volume,
+        are skipped. Each interval of a symbol is its own stream."""
         if float(candle.get("v") or 0) == 0:
             return
         symbol = str(candle["s"])
+        stream = (symbol, str(candle["i"]))
         open_time = int(candle["t"])
-        last = self._last_emission.get(symbol)
-        if last is not None and open_time - last < self._emission_cooldown_ms:
+        last = self._last_open_time.get(stream)
+        if last is not None and open_time <= last:
             return
-        self._last_emission[symbol] = open_time
+        self._last_open_time[stream] = open_time
         kline = KlineProduceModel(
             symbol=symbol,
             open_time=str(open_time),

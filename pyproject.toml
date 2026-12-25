@@ -13,6 +13,7 @@ packages = [
     "pybinbot.streaming",
     "pybinbot.streaming.binance",
     "pybinbot.streaming.kucoin",
+    "pybinbot.streaming.hyperliquid",
 ]
 
 [tool.setuptools.package-data]
@@ -25,7 +26,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pybinbot"
-version = "2.6.18"
+version = "2.6.22"
 description = "Utility functions for the binbot project."
 authors = [
     { name="Carlos Wu", email="carkodw@gmail.com" }
