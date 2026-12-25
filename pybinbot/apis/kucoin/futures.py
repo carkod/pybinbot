@@ -1159,6 +1159,9 @@ class KucoinFutures(KucoinFuturesPublicApi):
             min_size=float(info.lot_size or 0),
             tick_size=float(info.tick_size or 0),
             max_leverage=int(info.max_leverage) if info.max_leverage else None,
+            maker_fee_rate=(
+                float(info.maker_fee_rate) if info.maker_fee_rate is not None else None
+            ),
             taker_fee_rate=(
                 float(info.taker_fee_rate) if info.taker_fee_rate is not None else None
             ),

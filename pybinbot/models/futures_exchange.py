@@ -47,6 +47,12 @@ class ContractSpec(BaseModel):
     min_notional: float = Field(
         default=0, ge=0, description="Smallest order value in the settle currency"
     )
+    maker_fee_rate: float | None = Field(
+        default=None,
+        ge=0,
+        description="Maker fee as a ratio of notional (0.0002 is 0.02%); "
+        "None when the exchange does not publish it with the contract",
+    )
     taker_fee_rate: float | None = Field(
         default=None,
         ge=0,
