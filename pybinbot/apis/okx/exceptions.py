@@ -1,3 +1,6 @@
+from pybinbot.apis.futures_exchange import OrderRejected
+
+
 class OkxErrors(Exception):
     """OKX answered with an error code."""
 
@@ -6,6 +9,16 @@ class OkxErrors(Exception):
         self.message = message
         self.endpoint = endpoint
         super().__init__(f"OKX {endpoint} error {self.code}: {message}")
+
+
+class OkxOrderRejected(OkxErrors, OrderRejected):
+    """OKX refused the order (a 51xxx trading code); it was not placed."""
+
+
+def is_order_rejection(exc: OkxErrors) -> bool:
+    """51xxx codes are OKX's order and trading rules. 50xxx codes are
+    service, auth and busy answers, after which the order may exist."""
+    return exc.code.startswith("51")
 
 
 class OkxAccountErrors(OkxErrors):

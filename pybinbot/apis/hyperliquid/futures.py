@@ -22,7 +22,12 @@ from uuid import uuid4
 
 from hyperliquid.utils.types import Cloid
 
-from pybinbot.apis.hyperliquid.exceptions import HyperliquidAccountErrors
+from pybinbot.apis.hyperliquid.exceptions import (
+    HyperliquidAccountErrors,
+    HyperliquidErrors,
+    HyperliquidOrderRejected,
+    is_order_rejection,
+)
 from pybinbot.apis.hyperliquid.futures_public import (
     MAX_PAGES,
     HyperliquidFuturesPublic,
@@ -215,16 +220,23 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
         price = self._limit_price(symbol, side, limit_price)
         rounded_size = self._format_size(symbol, size, price, reduce_only)
         self._prepare(symbol, leverage, reduce_only)
-        statuses = self.act(
-            self.exchange.order,
-            symbol,
-            side == OrderSide.buy,
-            rounded_size,
-            price,
-            order_type,
-            reduce_only=reduce_only,
-            cloid=cloid,
-        )
+        try:
+            statuses = self.act(
+                self.exchange.order,
+                symbol,
+                side == OrderSide.buy,
+                rounded_size,
+                price,
+                order_type,
+                reduce_only=reduce_only,
+                cloid=cloid,
+            )
+        except HyperliquidErrors as exc:
+            if is_order_rejection(exc):
+                raise HyperliquidOrderRejected(
+                    exc.message, exc.endpoint, exc.status_code
+                ) from exc
+            raise
         if not statuses:
             raise RuntimeError(
                 f"Order submission was not acknowledged for {symbol} (cloid {cloid})"

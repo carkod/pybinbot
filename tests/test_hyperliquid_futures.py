@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 import pytest
 from hyperliquid.utils.error import ClientError, ServerError
 
+from pybinbot import HyperliquidOrderRejected, OrderRejected
 from pybinbot import (
     FuturesExchange,
     HyperliquidAccountErrors,
@@ -380,10 +381,22 @@ class TestOrders:
             [{"error": "Order must have minimum value of $10."}]
         )
 
-        with pytest.raises(HyperliquidErrors, match="minimum value"):
+        with pytest.raises(HyperliquidOrderRejected, match="minimum value"):
             api.place_futures_limit_order(
                 symbol="BTC", side=OrderSide.buy, size=0.002, leverage=3, price=49679
             )
+
+    def test_a_server_error_is_not_a_rejection(self, api: Any) -> None:
+        # The order may exist after a 5xx, so callers must not treat it as
+        # refused.
+        api.exchange.order.side_effect = ServerError(503, "busy")
+
+        with pytest.raises(HyperliquidErrors) as caught:
+            api.place_futures_limit_order(
+                symbol="BTC", side=OrderSide.buy, size=0.002, leverage=3, price=49679
+            )
+
+        assert not isinstance(caught.value, OrderRejected)
 
     def test_refused_action_raises(self, api: Any) -> None:
         api.exchange.update_leverage.return_value = {

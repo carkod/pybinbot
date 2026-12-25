@@ -1,3 +1,6 @@
+from pybinbot.apis.futures_exchange import OrderRejected
+
+
 class HyperliquidErrors(Exception):
     """Hyperliquid refused a request or an action."""
 
@@ -8,6 +11,16 @@ class HyperliquidErrors(Exception):
         self.endpoint = endpoint
         self.status_code = status_code
         super().__init__(f"Hyperliquid {endpoint} error: {message}")
+
+
+class HyperliquidOrderRejected(HyperliquidErrors, OrderRejected):
+    """Hyperliquid refused the order; it was not placed."""
+
+
+def is_order_rejection(exc: HyperliquidErrors) -> bool:
+    """Hyperliquid answered and refused (no HTTP status), or the request was
+    refused with a 4xx. A 5xx leaves the outcome unknown."""
+    return exc.status_code is None or 400 <= exc.status_code < 500
 
 
 class HyperliquidAccountErrors(HyperliquidErrors):

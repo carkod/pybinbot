@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from pybinbot import OkxOrderRejected, OrderRejected
 from pybinbot import (
     FuturesExchange,
     KucoinFutures,
@@ -288,6 +289,34 @@ class TestNormalOrders:
                 price=100,
                 client_oid=client_oid,
             )
+
+
+class TestRejections:
+    def test_a_trading_rule_code_is_a_rejection(self, api: Any) -> None:
+        api.trade_api.place_order.return_value = failed("51008", "low margin")
+
+        with pytest.raises(OkxOrderRejected) as caught:
+            api.place_futures_limit_order(
+                symbol=SYMBOL, side=OrderSide.buy, size=5, leverage=3, price=100
+            )
+
+        assert isinstance(caught.value, OrderRejected)
+        assert caught.value.code == "51008"
+
+    def test_a_service_code_is_not_a_rejection(self, api: Any) -> None:
+        api.trade_api.place_algo_order.return_value = failed("50001", "down")
+
+        with pytest.raises(OkxErrors) as caught:
+            api.place_futures_stop_market_order(
+                symbol=SYMBOL,
+                side=OrderSide.sell,
+                size=5,
+                leverage=3,
+                stop=StopDirection.down,
+                stop_price=95,
+            )
+
+        assert not isinstance(caught.value, OrderRejected)
 
 
 class TestConditionalOrders:
