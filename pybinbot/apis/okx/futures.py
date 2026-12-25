@@ -25,6 +25,8 @@ from pybinbot.apis.okx.exceptions import (
     ORDER_NOT_FOUND_CODES,
     OkxAccountErrors,
     OkxErrors,
+    OkxOrderRejected,
+    is_order_rejection,
 )
 from pybinbot.apis.okx.rest import OkxRest
 from pybinbot.models.derivatives import (
@@ -505,7 +507,12 @@ class OkxFutures(OkxRest):
         }
         if price is not None:
             params["px"] = self._format_price(symbol, price)
-        rows = self.call(self.trade_api.place_order, **params)
+        try:
+            rows = self.call(self.trade_api.place_order, **params)
+        except OkxErrors as exc:
+            if is_order_rejection(exc):
+                raise OkxOrderRejected(exc.code, exc.message, exc.endpoint) from exc
+            raise
         if not rows or not rows[0].get("ordId"):
             raise RuntimeError(
                 f"Order submission was not acknowledged for {symbol} (clOrdId {client_id})"
@@ -615,7 +622,12 @@ class OkxFutures(OkxRest):
                 "-1" if limit_price is None else self._format_price(symbol, limit_price)
             ),
         }
-        rows = self.call(self.trade_api.place_algo_order, **params)
+        try:
+            rows = self.call(self.trade_api.place_algo_order, **params)
+        except OkxErrors as exc:
+            if is_order_rejection(exc):
+                raise OkxOrderRejected(exc.code, exc.message, exc.endpoint) from exc
+            raise
         if not rows or not rows[0].get("algoId"):
             raise RuntimeError(
                 f"Conditional order was not acknowledged for {symbol} (algoClOrdId {client_id})"

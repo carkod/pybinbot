@@ -35,6 +35,16 @@ from pybinbot.shared.enums import (
 Kline = list[int | float]
 
 
+class OrderRejected(Exception):
+    """The exchange refused an order, so nothing was placed.
+
+    Every FuturesExchange client raises it from its order methods, as a
+    subclass of that client's own error class (RestError on KuCoin, OkxErrors,
+    HyperliquidErrors). A timeout or an unknown answer is not a rejection:
+    the order may exist, so it raises the client's plain error instead.
+    """
+
+
 @runtime_checkable
 class FuturesExchange(Protocol):
     exchange_id: ExchangeId
