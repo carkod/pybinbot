@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from pybinbot.models.bot_base import BotBase, RecoveryParams
 from pybinbot.models.deal import DealBase as DealModel
 from pybinbot.models.order import OrderBase
+from pybinbot.shared.enums import ExchangeId
 
 
 class RecoveryBotModel(RecoveryParams):
@@ -47,6 +48,15 @@ class BotModel(BotBase):
     """
 
     id: UUID = Field(default_factory=uuid4)
+    # Read-only on purpose: it is not on BotBase, which is what POST /bot and
+    # PUT /bot accept, so a client cannot create a bot on another exchange or
+    # move a saved bot. Binbot sets it from the autotrade settings when the
+    # bot is created.
+    exchange_id: ExchangeId = Field(
+        default=ExchangeId.KUCOIN,
+        description="Exchange the bot trades on. Bots saved before this field "
+        "existed traded on KuCoin.",
+    )
     deal: DealModel = Field(default_factory=DealModel)
     orders: list[OrderModel] = Field(default_factory=list)
     recovery_mode_id: UUID | None = None
