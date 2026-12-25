@@ -116,6 +116,23 @@ from pybinbot.models.derivatives import (
 )
 
 MarginModeName = Literal["ISOLATED", "CROSS"]
+ORDER_NOT_FOUND_PHRASES = (
+    "order not found",
+    "order not exist",
+    "order does not exist",
+    "getorder.ordernotexist",
+)
+
+
+def is_order_not_found(exc: RestError) -> bool:
+    """KuCoin reports an unknown or purged order with code 100001 and a
+    "not found" message. The same code also covers invalid parameters, so the
+    code alone does not mean the order is missing."""
+    return str(exc.response.code) == "100001" and any(
+        phrase in str(exc.response.message).lower()
+        for phrase in ORDER_NOT_FOUND_PHRASES
+    )
+
 
 KUCOIN_STOP_PRICE_TYPE = {
     TriggerPriceType.trade_price: AddOrderReq.StopPriceTypeEnum.TRADE_PRICE,
@@ -317,15 +334,7 @@ class KucoinFutures(KucoinFuturesPublicApi):
             price = float(details.avg_deal_price or 0)
             executed_at = int(details.end_at or details.updated_at or 0)
         except RestError as exc:
-            if str(exc.response.code) != "100001" or not any(
-                text in str(exc.response.message).lower()
-                for text in (
-                    "order not found",
-                    "order not exist",
-                    "order does not exist",
-                    "getorder.ordernotexist",
-                )
-            ):
+            if not is_order_not_found(exc):
                 raise
         if quantity > 0 and price > 0:
             return quantity, price, executed_at
@@ -1168,8 +1177,16 @@ class KucoinFutures(KucoinFuturesPublicApi):
     def _normalize_position(
         data: GetPositionDetailsResp | GetPositionListData,
     ) -> FuturesPosition | None:
-        quantity = float(data.current_qty or 0)
-        if not data.is_open or quantity == 0 or data.symbol is None:
+        if data.is_open is False:
+            return None
+        if data.current_qty is None or data.symbol is None:
+            # None from get_position means "flat, confirmed"; a payload
+            # without a quantity is not that.
+            raise ValueError(
+                f"KuCoin sent a position without current_qty or symbol: {data!r}"
+            )
+        quantity = float(data.current_qty)
+        if quantity == 0:
             return None
         return FuturesPosition(
             symbol=data.symbol,
@@ -1185,6 +1202,9 @@ class KucoinFutures(KucoinFuturesPublicApi):
                 float(data.unrealised_pnl) if data.unrealised_pnl is not None else None
             ),
             opened_at=int(data.opening_timestamp) if data.opening_timestamp else None,
+            commission=(
+                float(data.current_comm) if data.current_comm is not None else None
+            ),
         )
 
     def get_position(self, symbol: str) -> FuturesPosition | None:
@@ -1194,6 +1214,7 @@ class KucoinFutures(KucoinFuturesPublicApi):
         positions = (
             self._normalize_position(data)
             for data in self.get_futures_positions(currency)
+            if data.is_open is False or data.current_qty is not None
         )
         return [position for position in positions if position is not None]
 
@@ -1203,7 +1224,11 @@ class KucoinFutures(KucoinFuturesPublicApi):
         order_id: str | None = None,
         client_oid: str | None = None,
     ) -> ExchangeOrder | None:
-        """`symbol` is unused: KuCoin looks orders up by id alone."""
+        """KuCoin looks orders up by id alone; `symbol` is only a fallback
+        when the payload has none. `exchange_status` keeps KuCoin's own word
+        (open or done): `done` covers filled, cancelled and a fill KuCoin has
+        not reported yet, which `cancel_requested` and `filled_size` tell
+        apart."""
         if order_id is None and client_oid is None:
             raise ValueError("order_id or client_oid is required")
         try:
@@ -1213,7 +1238,7 @@ class KucoinFutures(KucoinFuturesPublicApi):
                 assert client_oid is not None
                 details = self.retrieve_order_by_client_oid(client_oid)
         except RestError as exc:
-            if str(exc.response.code) == "100001":
+            if is_order_not_found(exc):
                 return None
             raise
         status = OrderStatus.map_from_kucoin_status(details.status.value)
@@ -1225,7 +1250,7 @@ class KucoinFutures(KucoinFuturesPublicApi):
         return ExchangeOrder(
             order_id=str(details.id),
             client_oid=details.client_oid,
-            symbol=symbol,
+            symbol=details.symbol or symbol,
             side=OrderSide(details.side.value.upper()),
             order_type=details.type.value,
             status=status,
@@ -1235,27 +1260,47 @@ class KucoinFutures(KucoinFuturesPublicApi):
             price=float(details.price or 0),
             reduce_only=bool(details.reduce_only),
             time_in_force=str(details.time_in_force or "GTC"),
-            is_conditional=details.stop is not None,
+            # KuCoin sends "stop": "" on a plain order.
+            is_conditional=bool(details.stop and details.stop.value),
             trigger_price=float(details.stop_price or 0),
             created_at=int(details.created_at or 0),
             updated_at=int(details.updated_at or 0),
+            exchange_status=details.status.value,
+            is_active=details.is_active,
+            triggered=details.stop_triggered,
+            cancel_requested=details.cancel_exist,
+            closed_at=int(details.end_at) if details.end_at else None,
         )
 
-    def list_fills(self, symbol: str, order_id: str) -> list[Fill]:
+    def list_fills(
+        self,
+        symbol: str,
+        order_id: str | None = None,
+        *,
+        start_at: int | None = None,
+        end_at: int | None = None,
+    ) -> list[Fill]:
         fills: dict[str, Fill] = {}
         page = 1
         while True:
             response = self.get_fills(
-                order_id=order_id, symbol=symbol, current_page=page, page_size=100
+                order_id=order_id,
+                symbol=symbol,
+                start_at=start_at,
+                end_at=end_at,
+                current_page=page,
+                page_size=100,
             )
             for fill in response.items or []:
-                if str(fill.order_id) != order_id:
+                if order_id is not None and str(fill.order_id) != order_id:
                     continue
+                if fill.trade_id is None or fill.order_id is None or fill.side is None:
+                    raise ValueError(f"KuCoin sent an incomplete fill: {fill!r}")
                 fills[str(fill.trade_id)] = Fill(
-                    order_id=order_id,
+                    order_id=str(fill.order_id),
                     trade_id=str(fill.trade_id),
-                    symbol=symbol,
-                    side=OrderSide(fill.side.value.upper()),
+                    symbol=fill.symbol or symbol,
+                    side=OrderSide(str(getattr(fill.side, "value", fill.side)).upper()),
                     size=float(fill.size or 0),
                     price=float(fill.price or 0),
                     fee=float(fill.fee or 0),
@@ -1264,6 +1309,11 @@ class KucoinFutures(KucoinFuturesPublicApi):
                         int(fill.trade_time) // 1_000_000
                         if fill.trade_time
                         else int(fill.created_at or 0)
+                    ),
+                    order_type=(
+                        str(getattr(fill.order_type, "value", fill.order_type))
+                        if fill.order_type is not None
+                        else None
                     ),
                 )
             if not response.items or page >= (response.total_page or 1):
@@ -1274,7 +1324,8 @@ class KucoinFutures(KucoinFuturesPublicApi):
     def list_protective_orders(self, symbol: str) -> list[ProtectiveOrder]:
         orders: list[ProtectiveOrder] = []
         for item in self.get_all_stop_loss_orders(symbol):
-            if not item.reduce_only or item.stop is None or not item.id:
+            stop = str(getattr(item.stop, "value", item.stop or ""))
+            if not stop or not item.id or item.side is None:
                 continue
             is_market = str(getattr(item.type, "value", item.type)).lower() == "market"
             orders.append(
@@ -1282,22 +1333,32 @@ class KucoinFutures(KucoinFuturesPublicApi):
                     order_id=str(item.id),
                     client_oid=item.client_oid,
                     symbol=symbol,
-                    side=OrderSide(item.side.value.upper()),
-                    size=float(item.size or 0),
+                    # The SDK types the stop list's side as a plain string.
+                    side=OrderSide(str(getattr(item.side, "value", item.side)).upper()),
+                    size=float(item.size) if item.size is not None else None,
                     trigger_price=float(item.stop_price or 0),
-                    trigger_direction=StopDirection(
-                        str(getattr(item.stop, "value", item.stop)).upper()
-                    ),
+                    trigger_direction=StopDirection(stop.upper()),
                     limit_price=None if is_market else float(item.price or 0),
+                    reduce_only=item.reduce_only,
                     created_at=int(item.created_at or 0),
                 )
             )
         return orders
 
-    def cancel_order(self, symbol: str, order_id: str) -> None:
-        """`symbol` is unused: KuCoin cancels by id alone."""
-        self.cancel_futures_order(order_id)
+    def cancel_order(self, symbol: str, order_id: str) -> bool:
+        """True when KuCoin acknowledged the cancel. `symbol` is unused:
+        KuCoin cancels by id alone."""
+        response = self.cancel_futures_order(order_id)
+        return order_id in (response.cancelled_order_ids or [])
 
-    def cancel_protective_orders(self, symbol: str, order_ids: list[str]) -> None:
-        """`symbol` is unused: KuCoin cancels by id alone."""
-        self.batch_cancel_stop_loss_orders(order_ids)
+    def cancel_protective_orders(self, symbol: str, order_ids: list[str]) -> list[str]:
+        """The ids KuCoin acknowledged (code 200). `symbol` is unused: KuCoin
+        cancels by id alone."""
+        if not order_ids:
+            return []
+        response = self.batch_cancel_stop_loss_orders(order_ids)
+        return [
+            str(item.order_id)
+            for item in response.data or []
+            if item.order_id is not None and str(item.code) == "200"
+        ]

@@ -457,6 +457,34 @@ class TestOrderState:
         assert order.filled_size == 0
         api.info.query_order_by_oid.assert_called_once_with(ACCOUNT, 111)
 
+    def test_order_keeps_hyperliquid_state_facts(self, api: Any) -> None:
+        resting = api.get_order("BTC", order_id="111")
+
+        assert resting.exchange_status == "open"
+        assert resting.is_active is True
+        assert resting.triggered is None
+        assert resting.cancel_requested is False
+        assert resting.closed_at is None
+
+        api.info.query_order_by_oid.return_value = order_status("canceled")
+
+        canceled = api.get_order("BTC", order_id="111")
+
+        assert canceled.is_active is False
+        assert canceled.cancel_requested is True
+        assert canceled.closed_at == 2000
+
+    def test_fired_trigger_order_is_triggered(self, api: Any) -> None:
+        api.info.query_order_by_oid.return_value = order_status(
+            "triggered", isTrigger=True, triggerPx="49000"
+        )
+
+        order = api.get_order("BTC", order_id="111")
+
+        assert order.is_conditional
+        assert order.triggered is True
+        assert order.closed_at is None
+
     def test_filled_order_reads_its_price_from_fills(self, api: Any) -> None:
         api.info.query_order_by_oid.return_value = order_status("filled", sz="0.0")
         api.info.user_fills_by_time.return_value = [
@@ -688,11 +716,41 @@ class TestOrderState:
         api.exchange.bulk_cancel.assert_called_once_with([{"coin": "BTC", "oid": 1}])
 
     def test_cancel_protective_orders_by_id(self, api: Any) -> None:
-        api.cancel_protective_orders("BTC", ["5", "6"])
+        api.exchange.bulk_cancel.return_value = ok(["success", "success"])
+
+        assert api.cancel_protective_orders("BTC", ["5", "6"]) == ["5", "6"]
 
         api.exchange.bulk_cancel.assert_called_once_with(
             [{"coin": "BTC", "oid": 5}, {"coin": "BTC", "oid": 6}]
         )
+
+    def test_no_protective_ids_sends_no_cancel(self, api: Any) -> None:
+        assert api.cancel_protective_orders("BTC", []) == []
+        api.exchange.bulk_cancel.assert_not_called()
+
+    def test_cancel_reports_the_acknowledgement(self, api: Any) -> None:
+        assert api.cancel_order("BTC", "111") is True
+        api.exchange.cancel.assert_called_once_with("BTC", 111)
+
+    def test_fills_of_the_symbol_in_a_time_window(self, api: Any) -> None:
+        api.info.user_fills_by_time.return_value = [
+            fill(tid=1),
+            fill(tid=2, oid=222, time=4000),
+            fill(tid=3, time=6000),
+            fill(tid=4, coin="GALA"),
+        ]
+
+        fills = api.list_fills("BTC", start_at=1000, end_at=5000)
+
+        # Every order's fills of the symbol, up to the end of the window.
+        assert [(f.order_id, f.trade_id) for f in fills] == [("111", "1"), ("222", "2")]
+        assert api.info.user_fills_by_time.call_args.args == (ACCOUNT, 1000)
+
+    def test_an_incomplete_fill_raises(self, api: Any) -> None:
+        api.info.user_fills_by_time.return_value = [fill(tid=None)]
+
+        with pytest.raises(ValueError, match="incomplete fill"):
+            api.list_fills("BTC", "111", start_at=1000)
 
 
 class TestCollateral:
