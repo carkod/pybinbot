@@ -255,6 +255,7 @@ class TestNormalizedViews:
                 lot_size=1,
                 tick_size=0.1,
                 max_leverage=100,
+                maker_fee_rate=0.0002,
                 taker_fee_rate=0.0006,
             )
         )
@@ -265,6 +266,7 @@ class TestNormalizedViews:
         assert spec.min_size == 1
         assert spec.max_leverage == 100
         assert spec.taker_fee_rate == 0.0006
+        assert spec.maker_fee_rate == 0.0002
 
     def test_inverse_contract_is_rejected(self, api: Any) -> None:
         api.get_symbol_info = Mock(return_value=SimpleNamespace(is_inverse=True))
