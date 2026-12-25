@@ -306,17 +306,18 @@ class OkxFutures(OkxRest):
             ]
         return [by_open[key] for key in sorted(by_open)][-count:]
 
-    def get_klines(
+    def get_ui_klines(
         self,
         symbol: str,
         interval: OkxKlineIntervals | str,
-        limit: int = 500,
+        limit: int | None = None,
         start_time: int | None = None,
         end_time: int | None = None,
     ) -> list[Kline]:
         """Candles in Binance-compatible form, oldest first, including the
         bar that is still open:
         [open_time_ms, open, high, low, close, volume, close_time_ms]."""
+        limit = 500 if limit is None else limit
         try:
             bar = OkxKlineIntervals(interval)
         except ValueError:

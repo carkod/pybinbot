@@ -832,7 +832,7 @@ wheels = [
 
 [[package]]
 name = "pybinbot"
-version = "2.6.9"
+version = "2.6.10"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },

@@ -799,10 +799,21 @@ class TestMarketData:
             [[str(interval), "1", "2", "0.5", "1.5", "9", "9", "9", "1"]]
         )
 
-        klines = api.get_klines(SYMBOL, "15min", limit=10)
+        klines = api.get_ui_klines(SYMBOL, "15min", limit=10)
 
         assert klines == [[interval, 1, 2, 0.5, 1.5, 9, 2 * interval - 1]]
         assert api.market_api.get_history_candlesticks.call_args.kwargs["bar"] == "15m"
+
+    def test_klines_without_a_limit_read_500_candles(self, api: Any) -> None:
+        interval = 15 * 60_000
+        page = [[str(i * interval)] + ["1"] * 8 for i in range(300, 200, -1)]
+        api.market_api.get_history_candlesticks.side_effect = [ok(page)] * 6
+
+        klines = api.get_ui_klines(SYMBOL, "15min")
+
+        # Five pages of 100 reach the default of 500 candles.
+        assert api.market_api.get_history_candlesticks.call_count == 5
+        assert len(klines) == 100
 
     def test_funding_history_pages_back_and_filters_the_window(self, api: Any) -> None:
         api.public_api.funding_rate_history = Mock(

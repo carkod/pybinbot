@@ -252,6 +252,7 @@ class TestNormalizedViews:
                 lot_size=1,
                 tick_size=0.1,
                 max_leverage=100,
+                taker_fee_rate=0.0006,
             )
         )
 
@@ -260,6 +261,7 @@ class TestNormalizedViews:
         assert spec.multiplier == 0.001
         assert spec.min_size == 1
         assert spec.max_leverage == 100
+        assert spec.taker_fee_rate == 0.0006
 
     def test_inverse_contract_is_rejected(self, api: Any) -> None:
         api.get_symbol_info = Mock(return_value=SimpleNamespace(is_inverse=True))
@@ -374,6 +376,14 @@ class TestNormalizedViews:
 
         assert order.status == OrderStatus.FILLED
         assert order.cancel_requested is False
+
+    def test_an_order_without_an_id_raises(self, api: Any) -> None:
+        payload = order_payload()
+        del payload["id"]
+        api.retrieve_order = Mock(return_value=GetOrderByOrderIdResp.from_dict(payload))
+
+        with pytest.raises(ValueError, match="without an id"):
+            api.get_order("XBTUSDTM", order_id="o1")
 
     def test_unknown_order_is_none(self, api: Any) -> None:
         api.retrieve_order = Mock(

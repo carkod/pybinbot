@@ -889,9 +889,15 @@ class TestMarketData:
         assert args[:2] == ("BTC", "15m")
 
     def test_klines_accept_kucoin_interval_names(self, api: Any) -> None:
-        api.get_klines("BTC", "15min", limit=10, end_time=1_000_000)
+        api.get_ui_klines("BTC", "15min", limit=10, end_time=1_000_000)
 
         assert api.info.candles_snapshot.call_args.args[1] == "15m"
+
+    def test_klines_without_a_limit_cover_500_candles(self, api: Any) -> None:
+        api.get_ui_klines("BTC", "15min", end_time=1_000_000_000)
+
+        start, end = api.info.candles_snapshot.call_args.args[2:4]
+        assert end - start == 500 * 15 * 60_000
 
     def test_mark_price_and_open_interest_from_asset_contexts(self, api: Any) -> None:
         api.info.post.return_value = [
