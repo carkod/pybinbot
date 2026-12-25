@@ -192,7 +192,7 @@ from pybinbot.apis.kucoin.rest import KucoinRest
 from pybinbot.apis.kucoin.orders import KucoinOrders
 from pybinbot.apis.kucoin.market import KucoinMarket
 from pybinbot.apis.kucoin.futures import KucoinFutures
-from pybinbot.apis.okx.exceptions import OkxErrors
+from pybinbot.apis.okx.exceptions import OkxAccountErrors, OkxErrors
 from pybinbot.apis.okx.rest import OkxRest
 from pybinbot.apis.okx.futures import OkxFutures
 from pybinbot.apis.hyperliquid.exceptions import (
@@ -390,6 +390,7 @@ __all__ = [
     "KucoinMarket",
     "KucoinFutures",
     "OkxErrors",
+    "OkxAccountErrors",
     "OkxRest",
     "OkxFutures",
     "HyperliquidErrors",

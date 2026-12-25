@@ -13,6 +13,7 @@ import pytest
 from pybinbot import (
     FuturesExchange,
     KucoinFutures,
+    OkxAccountErrors,
     OkxErrors,
     OkxFutures,
     OkxRest,
@@ -181,7 +182,7 @@ class TestNormalOrders:
             [{"posMode": "long_short_mode"}]
         )
 
-        with pytest.raises(NotImplementedError, match="net_mode"):
+        with pytest.raises(OkxAccountErrors, match="net_mode"):
             api.place_futures_limit_order(
                 symbol=SYMBOL, side=OrderSide.buy, size=1, leverage=3, price=100
             )
@@ -602,7 +603,7 @@ class TestPositions:
             [{"instId": SYMBOL, "pos": "2", "posSide": "long"}]
         )
 
-        with pytest.raises(NotImplementedError, match="hedge"):
+        with pytest.raises(OkxAccountErrors, match="hedge"):
             api.get_position(SYMBOL)
 
     def test_list_positions_filters_by_margin_currency_in_one_request(
@@ -819,3 +820,10 @@ class TestInterface:
         client: FuturesExchange = object.__new__(KucoinFutures)
 
         assert isinstance(client, FuturesExchange)
+
+
+def test_okx_account_errors_are_okx_errors() -> None:
+    error = OkxAccountErrors("must use net_mode")
+
+    assert isinstance(error, OkxErrors)
+    assert error.endpoint == "verify_account"
