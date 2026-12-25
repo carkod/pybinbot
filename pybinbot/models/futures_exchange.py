@@ -56,7 +56,10 @@ class FuturesBalance(BaseModel):
 
 
 class FuturesPosition(BaseModel):
-    """An open position. A flat position is not returned."""
+    """An open position. A flat position is not returned: None from a client
+    means the exchange confirmed the position is flat. A client raises when
+    the exchange sends a payload it cannot read, so None never means
+    "unknown"."""
 
     symbol: str
     side: Position
@@ -67,6 +70,11 @@ class FuturesPosition(BaseModel):
     liquidation_price: float | None = None
     unrealised_pnl: float | None = None
     opened_at: int | None = None
+    commission: float | None = Field(
+        default=None,
+        description="Fees paid on the open position so far (KuCoin currentComm); "
+        "None when the exchange does not report it",
+    )
 
 
 class ExchangeOrder(BaseModel):
@@ -95,20 +103,56 @@ class ExchangeOrder(BaseModel):
     )
     created_at: int = 0
     updated_at: int = 0
+    exchange_status: str = Field(
+        default="",
+        description=(
+            "The exchange's own status word (KuCoin open/done, OKX live/filled, "
+            "Hyperliquid open/filled/marginCanceled). Use `status` for decisions; "
+            "this keeps exchange-specific edge cases, such as a KuCoin `done` "
+            "order that reports no fill, visible to the caller."
+        ),
+    )
+    is_active: bool | None = Field(
+        default=None,
+        description="The exchange says the order can still fill (KuCoin isActive)",
+    )
+    triggered: bool | None = Field(
+        default=None,
+        description="A conditional order has fired (KuCoin stopTriggered)",
+    )
+    cancel_requested: bool | None = Field(
+        default=None,
+        description=(
+            "A cancel was requested, or the unfilled remainder was cancelled "
+            "(KuCoin cancelExist)"
+        ),
+    )
+    closed_at: int | None = Field(
+        default=None, description="When the order finished, in ms (KuCoin endAt)"
+    )
 
 
 class ProtectiveOrder(BaseModel):
-    """A resting reduce-only conditional order (stop loss or take profit)."""
+    """A resting conditional (trigger) order: a stop loss or a take profit.
+    Clients return every resting trigger order of the symbol; check
+    `reduce_only` for the ones that can only close."""
 
     order_id: str
     client_oid: str | None = None
     symbol: str
     side: OrderSide
-    size: float = Field(ge=0)
+    size: float | None = Field(
+        default=None,
+        ge=0,
+        description="Contracts; None when the exchange does not report a size",
+    )
     trigger_price: float = Field(ge=0)
     trigger_direction: StopDirection
     limit_price: float | None = Field(
         default=None, description="None means the order closes at market"
+    )
+    reduce_only: bool | None = Field(
+        default=None, description="None when the exchange does not report it"
     )
     created_at: int = 0
 
@@ -122,6 +166,9 @@ class Fill(BaseModel):
     price: float
     fee: float = 0
     time: int = Field(description="Execution time in milliseconds")
+    order_type: str | None = Field(
+        default=None, description="limit or market, when the exchange reports it"
+    )
 
 
 class OrderBookSnapshot(BaseModel):

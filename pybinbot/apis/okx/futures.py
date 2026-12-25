@@ -61,6 +61,9 @@ CANCEL_ORDERS_BATCH = 20
 CANCEL_ALGOS_BATCH = 10
 SPEC_TTL_SECONDS = 3600
 MAX_PAGES = 20
+# OKX's recent-fills endpoint covers the last 3 days. A window that starts
+# inside the last 2 days needs no history read; the extra day is a margin.
+RECENT_FILLS_MS = 2 * 24 * 60 * 60 * 1000
 TRIGGER_PX_TYPE = {
     TriggerPriceType.trade_price: "last",
     TriggerPriceType.mark_price: "mark",
@@ -705,6 +708,13 @@ class OkxFutures(OkxRest):
             time_in_force=time_in_force,
             created_at=_to_int(row.get("cTime")),
             updated_at=_to_int(row.get("uTime")),
+            exchange_status=str(row.get("state", "")),
+            is_active=row.get("state") in ("live", "partially_filled"),
+            closed_at=(
+                _to_int(row.get("uTime")) or None
+                if row.get("state") not in ("live", "partially_filled")
+                else None
+            ),
         )
 
     def _algo_order(self, row: dict[str, Any]) -> ExchangeOrder:
@@ -725,6 +735,9 @@ class OkxFutures(OkxRest):
             trigger_price=trigger,
             created_at=_to_int(row.get("cTime")),
             updated_at=_to_int(row.get("uTime")),
+            exchange_status=str(row.get("state", "")),
+            is_active=row.get("state") in ("live", "pause"),
+            triggered=row.get("state") in ("effective", "partially_effective"),
         )
         if order.status not in (OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED):
             return order
@@ -781,26 +794,55 @@ class OkxFutures(OkxRest):
             return None
         return self._algo_order(rows[0]) if rows else None
 
-    def list_fills(self, symbol: str, order_id: str) -> list[Fill]:
-        """Fills of one normal order, newest first. Recent fills come from
-        the fills endpoint; older ones from the three-month history."""
+    def list_fills(
+        self,
+        symbol: str,
+        order_id: str | None = None,
+        *,
+        start_at: int | None = None,
+        end_at: int | None = None,
+    ) -> list[Fill]:
+        """Fills of one normal order, or of the symbol in a time window (ms),
+        newest first. Recent fills (last 3 days) and the three-month history
+        are both read and merged by trade id, because a window or an order
+        can span both. History is skipped only when the window starts inside
+        the recent period."""
         fills: dict[str, Fill] = {}
-        for fetch in (self.trade_api.get_fills, self.trade_api.get_fills_history):
+        for recent, fetch in (
+            (True, self.trade_api.get_fills),
+            (False, self.trade_api.get_fills_history),
+        ):
+            if (
+                not recent
+                and start_at is not None
+                and start_at >= int(time() * 1000) - RECENT_FILLS_MS
+            ):
+                break
             after = ""
             for _ in range(MAX_PAGES):
                 kwargs: dict[str, Any] = {
                     "instType": _inst_type(symbol),
                     "instId": symbol,
-                    "ordId": order_id,
+                    "ordId": order_id or "",
                     "after": after,
                     "limit": str(CANDLE_PAGE_SIZE),
                 }
+                if recent:
+                    kwargs["begin"] = str(start_at) if start_at is not None else ""
+                    kwargs["end"] = str(end_at) if end_at is not None else ""
                 rows = self.call(fetch, **kwargs)
                 for row in rows:
-                    if row.get("ordId") != order_id:
+                    if order_id is not None and row.get("ordId") != order_id:
                         continue
+                    fill_time = _to_int(row.get("fillTime") or row.get("ts"))
+                    if (start_at is not None and fill_time < start_at) or (
+                        end_at is not None and fill_time > end_at
+                    ):
+                        continue
+                    if not row.get("tradeId") or not row.get("ordId"):
+                        raise ValueError(f"OKX sent an incomplete fill: {row!r}")
                     fills[row["tradeId"]] = Fill(
-                        order_id=order_id,
+                        order_id=row["ordId"],
                         trade_id=row["tradeId"],
                         symbol=row["instId"],
                         side=OrderSide(row["side"].upper()),
@@ -808,14 +850,16 @@ class OkxFutures(OkxRest):
                         price=to_float(row.get("fillPx")),
                         # OKX reports a fee paid as a negative number.
                         fee=-to_float(row.get("fee")),
-                        time=_to_int(row.get("fillTime") or row.get("ts")),
+                        time=fill_time,
                     )
                 if len(rows) < CANDLE_PAGE_SIZE:
                     break
+                # Rows come newest first: older pages are before the window.
+                oldest = _to_int(rows[-1].get("fillTime") or rows[-1].get("ts"))
+                if start_at is not None and oldest < start_at:
+                    break
                 after = rows[-1]["billId"]
-            if fills:
-                break
-        return list(fills.values())
+        return sorted(fills.values(), key=lambda fill: fill.time, reverse=True)
 
     def get_order_execution(
         self, order_id: str, symbol: str
@@ -855,8 +899,6 @@ class OkxFutures(OkxRest):
                 limit=str(CANDLE_PAGE_SIZE),
             )
             for row in rows:
-                if str(row.get("reduceOnly")).lower() != "true":
-                    continue
                 is_loss = bool(row.get("slTriggerPx"))
                 side = OrderSide(row["side"].upper())
                 limit = to_float(row.get("slOrdPx" if is_loss else "tpOrdPx"))
@@ -876,6 +918,7 @@ class OkxFutures(OkxRest):
                             else StopDirection.up
                         ),
                         limit_price=limit if limit > 0 else None,
+                        reduce_only=str(row.get("reduceOnly")).lower() == "true",
                         created_at=_to_int(row.get("cTime")),
                     )
                 )
@@ -887,8 +930,10 @@ class OkxFutures(OkxRest):
     # ------------------------------------------------------------------
     # Cancellation
     # ------------------------------------------------------------------
-    def cancel_order(self, symbol: str, order_id: str) -> None:
-        self.call(self.trade_api.cancel_order, symbol, ordId=order_id)
+    def cancel_order(self, symbol: str, order_id: str) -> bool:
+        """True when OKX acknowledged it. `call` raises on a refused cancel."""
+        rows = self.call(self.trade_api.cancel_order, symbol, ordId=order_id)
+        return any(row.get("ordId") == order_id for row in rows)
 
     def cancel_all_futures_orders(self, symbol: str) -> list[str]:
         """Cancel every resting normal order. Conditional orders are not
@@ -915,14 +960,18 @@ class OkxFutures(OkxRest):
                 break
         return cancelled
 
-    def cancel_protective_orders(self, symbol: str, order_ids: list[str]) -> None:
+    def cancel_protective_orders(self, symbol: str, order_ids: list[str]) -> list[str]:
+        """The algo ids OKX acknowledged. `call` raises on a refused item."""
+        acknowledged: list[str] = []
         for start in range(0, len(order_ids), CANCEL_ALGOS_BATCH):
             batch = order_ids[start : start + CANCEL_ALGOS_BATCH]
-            self.call(
+            rows = self.call(
                 self.trade_api.cancel_algo_order,
                 [{"instId": symbol, "algoId": algo_id} for algo_id in batch],
             )
+            acknowledged.extend(str(row["algoId"]) for row in rows if row.get("algoId"))
         if order_ids:
             logging.info(
-                "Cancelled %d OKX conditional orders on %s", len(order_ids), symbol
+                "Cancelled %d OKX conditional orders on %s", len(acknowledged), symbol
             )
+        return acknowledged

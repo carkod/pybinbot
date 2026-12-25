@@ -5,6 +5,7 @@ machine.
 """
 
 from types import SimpleNamespace
+from time import time
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -394,7 +395,10 @@ class TestConditionalOrders:
 
         orders = {o.order_id: o for o in api.list_protective_orders(SYMBOL)}
 
-        assert set(orders) == {"1", "2", "3"}
+        # Every resting trigger order is listed; callers check reduce_only.
+        assert set(orders) == {"1", "2", "3", "4"}
+        assert orders["1"].reduce_only is True
+        assert orders["4"].reduce_only is False
         assert orders["1"].trigger_direction == StopDirection.down
         assert orders["1"].limit_price == 94.5
         assert orders["2"].trigger_direction == StopDirection.up
@@ -423,6 +427,25 @@ class TestOrderState:
         assert order.status == OrderStatus.PARTIALLY_FILLED
         assert order.filled_size == 2
         assert not order.is_conditional
+
+    def test_order_keeps_okx_state_facts(self, api: Any) -> None:
+        api.trade_api.get_order.return_value = ok([normal_order(state="live")])
+
+        live = api.get_order(SYMBOL, order_id="111")
+
+        assert live.exchange_status == "live"
+        assert live.is_active is True
+        assert live.closed_at is None
+
+        api.trade_api.get_order.return_value = ok(
+            [normal_order(state="canceled", uTime="2000")]
+        )
+
+        canceled = api.get_order(SYMBOL, order_id="111")
+
+        assert canceled.exchange_status == "canceled"
+        assert canceled.is_active is False
+        assert canceled.closed_at == 2000
 
     def test_order_lookup_needs_an_identifier(self, api: Any) -> None:
         with pytest.raises(ValueError):
@@ -464,6 +487,8 @@ class TestOrderState:
 
         assert order.is_conditional
         assert order.status == OrderStatus.NEW
+        assert order.is_active is True
+        assert order.triggered is False
         assert order.trigger_price == 95
         assert order.order_type == "market"
 
@@ -495,6 +520,7 @@ class TestOrderState:
 
         assert order.linked_order_id == "222"
         assert order.status == OrderStatus.FILLED
+        assert order.triggered is True
         assert order.filled_size == 5
         assert order.avg_price == 94.8
 
@@ -563,6 +589,91 @@ class TestOrderState:
 
         assert fills[0].fee == pytest.approx(0.05)
         assert fills[0].side == OrderSide.sell
+
+
+def okx_fill(**overrides: Any) -> dict[str, Any]:
+    row = {
+        "ordId": "111",
+        "tradeId": "t1",
+        "billId": "b1",
+        "instId": SYMBOL,
+        "side": "buy",
+        "fillSz": "2",
+        "fillPx": "100",
+        "fee": "-0.01",
+        "fillTime": "5000",
+    }
+    row.update(overrides)
+    return row
+
+
+class TestFills:
+    def test_a_window_merges_recent_fills_and_history(self, api: Any) -> None:
+        api.trade_api.get_fills.return_value = ok(
+            [
+                okx_fill(tradeId="t3", billId="b3", fillTime="9000"),
+                okx_fill(ordId="112", tradeId="t2", billId="b2", fillTime="6000"),
+            ]
+        )
+        # History repeats t2 and has an older fill of the same window.
+        api.trade_api.get_fills_history.return_value = ok(
+            [
+                okx_fill(ordId="112", tradeId="t2", billId="b2", fillTime="6000"),
+                okx_fill(tradeId="t1", billId="b1", fillTime="5600"),
+                okx_fill(tradeId="t0", billId="b0", fillTime="4000"),
+            ]
+        )
+
+        fills = api.list_fills(SYMBOL, start_at=5500, end_at=8000)
+
+        # Every order's fills inside the window, once each, newest first.
+        assert [(f.order_id, f.trade_id, f.time) for f in fills] == [
+            ("112", "t2", 6000),
+            ("111", "t1", 5600),
+        ]
+        params = api.trade_api.get_fills.call_args.kwargs
+        assert (params["ordId"], params["begin"], params["end"]) == (
+            "",
+            "5500",
+            "8000",
+        )
+
+    def test_an_order_spanning_both_endpoints_keeps_every_fill(self, api: Any) -> None:
+        api.trade_api.get_fills.return_value = ok([okx_fill(tradeId="t2")])
+        api.trade_api.get_fills_history.return_value = ok(
+            [okx_fill(tradeId="t2"), okx_fill(tradeId="t1", fillTime="1000")]
+        )
+
+        fills = api.list_fills(SYMBOL, order_id="111")
+
+        assert [f.trade_id for f in fills] == ["t2", "t1"]
+
+    def test_a_recent_window_does_not_read_history(self, api: Any) -> None:
+        start = int(time() * 1000) - 60 * 60 * 1000
+        api.trade_api.get_fills.return_value = ok(
+            [okx_fill(fillTime=str(start + 1000))]
+        )
+
+        assert len(api.list_fills(SYMBOL, start_at=start)) == 1
+        api.trade_api.get_fills_history.assert_not_called()
+
+    def test_history_paging_stops_before_the_window(self, api: Any) -> None:
+        page = [
+            okx_fill(tradeId=f"t{i}", billId=f"b{i}", fillTime=str(5000 - i))
+            for i in range(100)
+        ]
+        api.trade_api.get_fills_history.return_value = ok(page)
+
+        api.list_fills(SYMBOL, start_at=4950)
+
+        # The page reaches past the window start, so no older page is read.
+        assert api.trade_api.get_fills_history.call_count == 1
+
+    def test_an_incomplete_fill_raises(self, api: Any) -> None:
+        api.trade_api.get_fills.return_value = ok([okx_fill(tradeId="")])
+
+        with pytest.raises(ValueError, match="incomplete fill"):
+            api.list_fills(SYMBOL, order_id="111")
 
 
 class TestPositions:
@@ -737,6 +848,19 @@ class TestMarketData:
 
 
 class TestCancellation:
+    def test_cancel_reports_the_acknowledgement(self, api: Any) -> None:
+        assert api.cancel_order(SYMBOL, "111") is True
+        assert api.cancel_order(SYMBOL, "999") is False
+
+    def test_cancel_protective_orders_returns_acknowledged_ids(self, api: Any) -> None:
+        api.trade_api.cancel_algo_order.return_value = ok(
+            [{"algoId": "1", "sCode": "0"}, {"algoId": "2", "sCode": "0"}]
+        )
+
+        assert api.cancel_protective_orders(SYMBOL, ["1", "2"]) == ["1", "2"]
+        assert api.cancel_protective_orders(SYMBOL, []) == []
+        api.trade_api.cancel_algo_order.assert_called_once()
+
     def test_cancel_all_cancels_normal_orders_only(self, api: Any) -> None:
         api.trade_api.get_order_list.side_effect = [
             ok([{"ordId": "1"}, {"ordId": "2"}]),
