@@ -302,6 +302,35 @@ class TestRejections:
             "data": [{"ordId": "", "clOrdId": "abc", "sCode": code, "sMsg": message}],
         }
 
+    def test_a_close_larger_than_the_position_is_a_rejection(self, api: Any) -> None:
+        api.trade_api.place_order.return_value = self.item_failure(
+            "51112", "close order size exceeds your available size"
+        )
+
+        with pytest.raises(OkxOrderRejected) as caught:
+            api.place_futures_market_order(
+                symbol=SYMBOL, side=OrderSide.sell, size=6, leverage=3
+            )
+
+        assert caught.value.code == "51112"
+
+    def test_too_many_pending_stops_is_a_rejection(self, api: Any) -> None:
+        api.trade_api.place_algo_order.return_value = self.item_failure(
+            "51261", "pending stop order limit reached"
+        )
+
+        with pytest.raises(OkxOrderRejected) as caught:
+            api.place_futures_stop_market_order(
+                symbol=SYMBOL,
+                side=OrderSide.sell,
+                size=5,
+                leverage=3,
+                stop=StopDirection.down,
+                stop_price=95,
+            )
+
+        assert caught.value.code == "51261"
+
     def test_a_trading_rule_code_is_a_rejection(self, api: Any) -> None:
         api.trade_api.place_order.return_value = self.item_failure(
             "51008", "low margin"
