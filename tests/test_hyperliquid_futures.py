@@ -5,6 +5,8 @@ The SDK's Info and Exchange objects are faked with Hyperliquid-shaped data.
 No request leaves the machine.
 """
 
+import subprocess
+import sys
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock, patch
@@ -1055,12 +1057,31 @@ class TestTransport:
         )
         with (
             patch(
-                "pybinbot.apis.hyperliquid.rest.Exchange",
+                "hyperliquid.exchange.Exchange",
                 Mock(side_effect=ClientError(403, None, "forbidden", {})),
             ),
             pytest.raises(HyperliquidErrors, match="forbidden"),
         ):
             _ = client.exchange
+
+    def test_importing_pybinbot_does_not_load_the_signing_stack(self) -> None:
+        """eth_account pulls in the ckzg C extension, which enables the GIL
+        on free-threaded Python. binquant imports pybinbot for market data
+        and must keep the GIL off, so only a client that signs loads it."""
+        loaded = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys, pybinbot; "
+                "print(sorted(m for m in ('eth_account', 'ckzg', "
+                "'hyperliquid.exchange') if m in sys.modules))",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        assert loaded.stdout.strip() == "[]"
 
     def test_client_creation_makes_no_request(self) -> None:
         with patch("pybinbot.apis.hyperliquid.rest.Info") as info:

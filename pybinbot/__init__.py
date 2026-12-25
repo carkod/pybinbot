@@ -222,6 +222,9 @@ from pybinbot.streaming.binance.async_socket_client import (
     AsyncSpotWebsocketStreamClient,
 )
 from pybinbot.streaming.binance.socket_client import SpotWebsocketStreamClient
+from pybinbot.streaming.hyperliquid.hyperliquid_async_client import (
+    AsyncHyperliquidWebsocketClient,
+)
 from pybinbot.streaming.kucoin.kucoin_async_client import AsyncKucoinWebsocketClient
 
 from . import models, shared, apis
@@ -434,4 +437,5 @@ __all__ = [
     "AsyncSpotWebsocketStreamClient",
     "SpotWebsocketStreamClient",
     "AsyncKucoinWebsocketClient",
+    "AsyncHyperliquidWebsocketClient",
 ]

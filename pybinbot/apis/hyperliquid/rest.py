@@ -3,15 +3,16 @@ import time
 from collections import deque
 from functools import cached_property
 from threading import Lock
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
-from eth_account import Account
-from hyperliquid.exchange import Exchange
 from hyperliquid.info import Info
 from hyperliquid.utils.constants import MAINNET_API_URL
 from hyperliquid.utils.error import ClientError, ServerError
 
 from pybinbot.apis.hyperliquid.exceptions import HyperliquidErrors
+
+if TYPE_CHECKING:
+    from hyperliquid.exchange import Exchange
 
 # Hyperliquid's documented request weights (rate limits and user limits page).
 INFO_WEIGHT = 20
@@ -107,7 +108,7 @@ class HyperliquidRest:
         )
 
     @cached_property
-    def exchange(self) -> Exchange:
+    def exchange(self) -> "Exchange":
         if not self._api_private_key:
             raise ValueError(
                 "Hyperliquid trading needs an API wallet private key; "
@@ -115,6 +116,13 @@ class HyperliquidRest:
             )
         if not self.account_address:
             raise ValueError("Hyperliquid trading needs the main account address")
+        # The signing stack (eth_account, and through it the ckzg C
+        # extension) enables the GIL on free-threaded Python. Load it only
+        # when the client first signs, so market-data readers such as
+        # binquant keep the GIL off.
+        from eth_account import Account
+        from hyperliquid.exchange import Exchange
+
         # Exchange loads its own metadata over HTTP, like Info.
         return self.call(
             Exchange,
