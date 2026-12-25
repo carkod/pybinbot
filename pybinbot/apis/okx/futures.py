@@ -25,6 +25,8 @@ from pybinbot.apis.okx.exceptions import (
     ORDER_NOT_FOUND_CODES,
     OkxAccountErrors,
     OkxErrors,
+    OkxOrderRejected,
+    is_order_rejection,
 )
 from pybinbot.apis.okx.rest import OkxRest
 from pybinbot.models.derivatives import (
@@ -306,17 +308,18 @@ class OkxFutures(OkxRest):
             ]
         return [by_open[key] for key in sorted(by_open)][-count:]
 
-    def get_klines(
+    def get_ui_klines(
         self,
         symbol: str,
         interval: OkxKlineIntervals | str,
-        limit: int = 500,
+        limit: int | None = None,
         start_time: int | None = None,
         end_time: int | None = None,
     ) -> list[Kline]:
         """Candles in Binance-compatible form, oldest first, including the
         bar that is still open:
         [open_time_ms, open, high, low, close, volume, close_time_ms]."""
+        limit = 500 if limit is None else limit
         try:
             bar = OkxKlineIntervals(interval)
         except ValueError:
@@ -504,7 +507,12 @@ class OkxFutures(OkxRest):
         }
         if price is not None:
             params["px"] = self._format_price(symbol, price)
-        rows = self.call(self.trade_api.place_order, **params)
+        try:
+            rows = self.call(self.trade_api.place_order, **params)
+        except OkxErrors as exc:
+            if is_order_rejection(exc):
+                raise OkxOrderRejected(exc.code, exc.message, exc.endpoint) from exc
+            raise
         if not rows or not rows[0].get("ordId"):
             raise RuntimeError(
                 f"Order submission was not acknowledged for {symbol} (clOrdId {client_id})"
@@ -614,7 +622,12 @@ class OkxFutures(OkxRest):
                 "-1" if limit_price is None else self._format_price(symbol, limit_price)
             ),
         }
-        rows = self.call(self.trade_api.place_algo_order, **params)
+        try:
+            rows = self.call(self.trade_api.place_algo_order, **params)
+        except OkxErrors as exc:
+            if is_order_rejection(exc):
+                raise OkxOrderRejected(exc.code, exc.message, exc.endpoint) from exc
+            raise
         if not rows or not rows[0].get("algoId"):
             raise RuntimeError(
                 f"Conditional order was not acknowledged for {symbol} (algoClOrdId {client_id})"

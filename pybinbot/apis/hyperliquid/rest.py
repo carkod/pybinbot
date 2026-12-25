@@ -185,14 +185,20 @@ class HyperliquidRest:
             message = getattr(exc, "error_message", None) or getattr(exc, "message", "")
             raise HyperliquidErrors(str(message), endpoint, exc.status_code) from exc
         if not isinstance(response, dict) or response.get("status") != "ok":
+            # Only {"status": "err"} is Hyperliquid saying no. The SDK also
+            # answers {"error": "Could not parse JSON"} for a body it could
+            # not decode, and then the action may have been applied.
+            refused = isinstance(response, dict) and response.get("status") == "err"
             message = (
                 response.get("response") if isinstance(response, dict) else response
             )
-            raise HyperliquidErrors(str(message), endpoint)
+            if isinstance(response, dict) and "response" not in response:
+                message = response.get("error", response)
+            raise HyperliquidErrors(str(message), endpoint, refused=refused)
         body = response.get("response")
         data = body.get("data") if isinstance(body, dict) else None
         statuses: list[Any] = (data or {}).get("statuses", [])
         for status in statuses:
             if isinstance(status, dict) and "error" in status:
-                raise HyperliquidErrors(str(status["error"]), endpoint)
+                raise HyperliquidErrors(str(status["error"]), endpoint, refused=True)
         return statuses

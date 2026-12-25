@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 import pytest
 from hyperliquid.utils.error import ClientError, ServerError
 
+from pybinbot import HyperliquidOrderRejected, OrderRejected
 from pybinbot import (
     FuturesExchange,
     HyperliquidAccountErrors,
@@ -380,10 +381,72 @@ class TestOrders:
             [{"error": "Order must have minimum value of $10."}]
         )
 
-        with pytest.raises(HyperliquidErrors, match="minimum value"):
+        with pytest.raises(HyperliquidOrderRejected, match="minimum value"):
             api.place_futures_limit_order(
                 symbol="BTC", side=OrderSide.buy, size=0.002, leverage=3, price=49679
             )
+
+    def test_a_refused_action_envelope_is_a_rejection(self, api: Any) -> None:
+        api.exchange.order.return_value = {
+            "status": "err",
+            "response": "Insufficient margin to place order.",
+        }
+
+        with pytest.raises(HyperliquidOrderRejected) as caught:
+            api.place_futures_limit_order(
+                symbol="BTC", side=OrderSide.buy, size=0.002, leverage=3, price=49679
+            )
+
+        assert caught.value.refused
+
+    def test_an_unreadable_answer_is_not_a_rejection(self, api: Any) -> None:
+        # The SDK answers this when it cannot decode the body. The exchange
+        # may have applied the order, so nothing proves it was refused.
+        api.exchange.order.return_value = {
+            "error": "Could not parse JSON: <html>bad gateway</html>"
+        }
+
+        with pytest.raises(HyperliquidErrors) as caught:
+            api.place_futures_limit_order(
+                symbol="BTC", side=OrderSide.buy, size=0.002, leverage=3, price=49679
+            )
+
+        assert not isinstance(caught.value, OrderRejected)
+        assert not caught.value.refused
+        assert "Could not parse JSON" in caught.value.message
+
+    def test_a_client_error_is_a_rejection_but_a_timeout_is_not(self, api: Any) -> None:
+        api.exchange.order.side_effect = ClientError(422, None, "bad order", None)
+
+        with pytest.raises(HyperliquidOrderRejected) as rejected:
+            api.place_futures_limit_order(
+                symbol="BTC", side=OrderSide.buy, size=0.002, leverage=3, price=49679
+            )
+
+        # A bare HTTP error is a rejection, but not an explicit refusal.
+        assert rejected.value.status_code == 422
+        assert not rejected.value.refused
+
+        api.exchange.order.side_effect = ClientError(408, None, "timeout", None)
+
+        with pytest.raises(HyperliquidErrors) as caught:
+            api.place_futures_limit_order(
+                symbol="BTC", side=OrderSide.buy, size=0.002, leverage=3, price=49679
+            )
+
+        assert not isinstance(caught.value, OrderRejected)
+
+    def test_a_server_error_is_not_a_rejection(self, api: Any) -> None:
+        # The order may exist after a 5xx, so callers must not treat it as
+        # refused.
+        api.exchange.order.side_effect = ServerError(503, "busy")
+
+        with pytest.raises(HyperliquidErrors) as caught:
+            api.place_futures_limit_order(
+                symbol="BTC", side=OrderSide.buy, size=0.002, leverage=3, price=49679
+            )
+
+        assert not isinstance(caught.value, OrderRejected)
 
     def test_refused_action_raises(self, api: Any) -> None:
         api.exchange.update_leverage.return_value = {
@@ -889,9 +952,15 @@ class TestMarketData:
         assert args[:2] == ("BTC", "15m")
 
     def test_klines_accept_kucoin_interval_names(self, api: Any) -> None:
-        api.get_klines("BTC", "15min", limit=10, end_time=1_000_000)
+        api.get_ui_klines("BTC", "15min", limit=10, end_time=1_000_000)
 
         assert api.info.candles_snapshot.call_args.args[1] == "15m"
+
+    def test_klines_without_a_limit_cover_500_candles(self, api: Any) -> None:
+        api.get_ui_klines("BTC", "15min", end_time=1_000_000_000)
+
+        start, end = api.info.candles_snapshot.call_args.args[2:4]
+        assert end - start == 500 * 15 * 60_000
 
     def test_mark_price_and_open_interest_from_asset_contexts(self, api: Any) -> None:
         api.info.post.return_value = [

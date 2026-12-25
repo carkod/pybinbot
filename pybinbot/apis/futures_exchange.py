@@ -35,6 +35,16 @@ from pybinbot.shared.enums import (
 Kline = list[int | float]
 
 
+class OrderRejected(Exception):
+    """The exchange refused an order, so nothing was placed.
+
+    Every FuturesExchange client raises it from its order methods, as a
+    subclass of that client's own error class (RestError on KuCoin, OkxErrors,
+    HyperliquidErrors). A timeout or an unknown answer is not a rejection:
+    the order may exist, so it raises the client's plain error instead.
+    """
+
+
 @runtime_checkable
 class FuturesExchange(Protocol):
     exchange_id: ExchangeId
@@ -51,6 +61,19 @@ class FuturesExchange(Protocol):
     ) -> list[Kline]:
         """The `count` newest closed candles before `now_ms`, oldest first:
         [open_time_ms, open, high, low, close, volume, turnover]."""
+        ...
+
+    def get_ui_klines(
+        self,
+        symbol: str,
+        interval: str,
+        limit: int | None = None,
+        start_time: int | None = None,
+        end_time: int | None = None,
+    ) -> list[Kline]:
+        """Candles as the exchange's own chart shows them, oldest first,
+        including the one still open: [open_time_ms, open, high, low, close,
+        volume, close_time_ms]. `interval` takes KuCoin names (15min, 1hour)."""
         ...
 
     def get_order_book(self, symbol: str, depth: int = 20) -> OrderBookSnapshot: ...

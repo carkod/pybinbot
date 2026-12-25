@@ -14,6 +14,7 @@ from kucoin_universal_sdk.generate.futures.order import (
     BatchCancelOrdersResp,
     CancelOrderByIdResp,
     GetOrderByOrderIdResp,
+    GetOrderListResp,
     GetStopOrderListItems,
     GetTradeHistoryResp,
 )
@@ -25,6 +26,8 @@ from kucoin_universal_sdk.model.common import RestError
 
 from pybinbot import (
     KucoinFutures,
+    KucoinOrderRejected,
+    OrderRejected,
     OrderSide,
     OrderStatus,
     Position,
@@ -252,6 +255,7 @@ class TestNormalizedViews:
                 lot_size=1,
                 tick_size=0.1,
                 max_leverage=100,
+                taker_fee_rate=0.0006,
             )
         )
 
@@ -260,6 +264,7 @@ class TestNormalizedViews:
         assert spec.multiplier == 0.001
         assert spec.min_size == 1
         assert spec.max_leverage == 100
+        assert spec.taker_fee_rate == 0.0006
 
     def test_inverse_contract_is_rejected(self, api: Any) -> None:
         api.get_symbol_info = Mock(return_value=SimpleNamespace(is_inverse=True))
@@ -375,6 +380,14 @@ class TestNormalizedViews:
         assert order.status == OrderStatus.FILLED
         assert order.cancel_requested is False
 
+    def test_an_order_without_an_id_raises(self, api: Any) -> None:
+        payload = order_payload()
+        del payload["id"]
+        api.retrieve_order = Mock(return_value=GetOrderByOrderIdResp.from_dict(payload))
+
+        with pytest.raises(ValueError, match="without an id"):
+            api.get_order("XBTUSDTM", order_id="o1")
+
     def test_unknown_order_is_none(self, api: Any) -> None:
         api.retrieve_order = Mock(
             side_effect=kucoin_error("100001", "error.getOrder.orderNotExist")
@@ -388,6 +401,104 @@ class TestNormalizedViews:
 
         with pytest.raises(RestError):
             api.get_order("XBTUSDTM", order_id="o1")
+
+    def test_a_client_id_miss_finds_the_resting_stop(self, api: Any) -> None:
+        api.retrieve_order_by_client_oid = Mock(
+            side_effect=kucoin_error("100001", "order not exist")
+        )
+        api.get_all_stop_loss_orders = Mock(
+            return_value=[GetStopOrderListItems.from_dict(stop_item(clientOid="tp"))]
+        )
+
+        order = api.get_order("XBTUSDTM", client_oid="tp")
+
+        assert (order.order_id, order.status, order.is_conditional) == (
+            "s1",
+            OrderStatus.NEW,
+            True,
+        )
+        assert order.trigger_price == 95
+
+    def test_a_client_id_miss_finds_a_finished_order_by_id(self, api: Any) -> None:
+        api.retrieve_order_by_client_oid = Mock(
+            side_effect=kucoin_error("100001", "order not exist")
+        )
+        api.get_all_stop_loss_orders = Mock(return_value=[])
+        listed = GetOrderListResp.from_dict(
+            {"totalPage": 1, "items": [{"id": "o7", "clientOid": "tp"}]}
+        )
+        empty = GetOrderListResp.from_dict({"totalPage": 1, "items": []})
+        api.futures_order_api = SimpleNamespace(
+            get_order_list=Mock(side_effect=[empty, listed])
+        )
+        api.retrieve_order = Mock(
+            return_value=GetOrderByOrderIdResp.from_dict(
+                order_payload(id="o7", clientOid="tp")
+            )
+        )
+
+        order = api.get_order("XBTUSDTM", client_oid="tp")
+
+        assert order.order_id == "o7"
+        api.retrieve_order.assert_called_once_with("o7")
+        statuses = [
+            call.args[0].status.value
+            for call in api.futures_order_api.get_order_list.call_args_list
+        ]
+        assert statuses == ["active", "done"]
+
+    def test_a_client_id_nowhere_is_none(self, api: Any) -> None:
+        api.retrieve_order_by_client_oid = Mock(
+            side_effect=kucoin_error("100001", "order not exist")
+        )
+        api.get_all_stop_loss_orders = Mock(return_value=[])
+        empty = GetOrderListResp.from_dict({"totalPage": 1, "items": []})
+        api.futures_order_api = SimpleNamespace(get_order_list=Mock(return_value=empty))
+
+        assert api.get_order("XBTUSDTM", client_oid="tp") is None
+
+    def test_a_refused_order_is_an_order_rejection(self, api: Any) -> None:
+        api.futures_order_api.add_order = Mock(
+            side_effect=kucoin_error("300009", "No open positions to close")
+        )
+
+        with pytest.raises(KucoinOrderRejected) as caught:
+            api.place_futures_market_order(
+                symbol="XBTUSDTM", side=OrderSide.sell, size=1, leverage=2
+            )
+
+        assert isinstance(caught.value, OrderRejected)
+        assert isinstance(caught.value, RestError)
+
+    def test_a_repeated_client_id_is_not_an_order_rejection(self, api: Any) -> None:
+        # The first order with that id may exist and may still fill.
+        api.futures_order_api.add_order = Mock(
+            side_effect=kucoin_error("300018", "clientOid is repeated")
+        )
+
+        with pytest.raises(RestError) as caught:
+            api.place_futures_market_order(
+                symbol="XBTUSDTM",
+                side=OrderSide.sell,
+                size=1,
+                leverage=2,
+                client_oid="same-id",
+            )
+
+        assert not isinstance(caught.value, OrderRejected)
+        assert str(caught.value.response.code) == "300018"
+
+    def test_a_server_error_is_not_an_order_rejection(self, api: Any) -> None:
+        api.futures_order_api.add_order = Mock(
+            side_effect=kucoin_error("500000", "Internal error")
+        )
+
+        with pytest.raises(RestError) as caught:
+            api.place_futures_market_order(
+                symbol="XBTUSDTM", side=OrderSide.sell, size=1, leverage=2
+            )
+
+        assert not isinstance(caught.value, OrderRejected)
 
     def test_protective_orders_read_real_kucoin_stop_list_items(self, api: Any) -> None:
         api.get_all_stop_loss_orders = Mock(

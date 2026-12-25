@@ -84,6 +84,7 @@ from kucoin_universal_sdk.generate.futures.order import (
     CancelOrderByIdResp,
 )
 from kucoin_universal_sdk.model.common import RestError
+from pybinbot.apis.kucoin.exceptions import KucoinOrderRejected, is_order_rejection
 from kucoin_universal_sdk.generate.account.account import (
     GetFuturesAccountReqBuilder,
     GetFuturesAccountResp,
@@ -97,7 +98,11 @@ from kucoin_universal_sdk.generate.futures.positions.model_get_isolated_margin_r
 from kucoin_universal_sdk.generate.futures.order.model_get_stop_order_list_resp import (
     GetStopOrderListItems,
 )
-from kucoin_universal_sdk.generate.futures.order import GetStopOrderListReqBuilder
+from kucoin_universal_sdk.generate.futures.order import (
+    GetOrderListReq,
+    GetOrderListReqBuilder,
+    GetStopOrderListReqBuilder,
+)
 from kucoin_universal_sdk.generate.futures.order.model_batch_cancel_orders_req import (
     BatchCancelOrdersReqBuilder,
 )
@@ -116,6 +121,8 @@ from pybinbot.models.derivatives import (
 )
 
 MarginModeName = Literal["ISOLATED", "CROSS"]
+# Pages of 100 searched in each order list before an order counts as missing.
+MAX_ORDER_LIST_PAGES = 10
 ORDER_NOT_FOUND_PHRASES = (
     "order not found",
     "order not exist",
@@ -888,7 +895,12 @@ class KucoinFutures(KucoinFuturesPublicApi):
 
         stop_price = float(req.stop_price) if req.stop_price is not None else 0
         time_in_force = req.time_in_force
-        order_resp = self.futures_order_api.add_order(req)
+        try:
+            order_resp = self.futures_order_api.add_order(req)
+        except RestError as exc:
+            if is_order_rejection(exc):
+                raise KucoinOrderRejected(exc.response, str(exc)) from exc
+            raise
 
         if not order_resp or not order_resp.order_id:
             raise RuntimeError(
@@ -1147,6 +1159,9 @@ class KucoinFutures(KucoinFuturesPublicApi):
             min_size=float(info.lot_size or 0),
             tick_size=float(info.tick_size or 0),
             max_leverage=int(info.max_leverage) if info.max_leverage else None,
+            taker_fee_rate=(
+                float(info.taker_fee_rate) if info.taker_fee_rate is not None else None
+            ),
         )
 
     def get_order_book(self, symbol: str, depth: int = 20) -> OrderBookSnapshot:
@@ -1238,9 +1253,14 @@ class KucoinFutures(KucoinFuturesPublicApi):
                 assert client_oid is not None
                 details = self.retrieve_order_by_client_oid(client_oid)
         except RestError as exc:
-            if is_order_not_found(exc):
+            if not is_order_not_found(exc):
+                raise
+            if order_id is not None or client_oid is None:
                 return None
-            raise
+            return self._find_by_client_oid(symbol, client_oid)
+        if not details.id:
+            # A missing id is not "not found": the caller must not record it.
+            raise ValueError(f"KuCoin sent an order without an id: {details!r}")
         status = OrderStatus.map_from_kucoin_status(details.status.value)
         filled_size = float(details.filled_size or 0)
         size = float(details.size or 0)
@@ -1271,6 +1291,67 @@ class KucoinFutures(KucoinFuturesPublicApi):
             cancel_requested=details.cancel_exist,
             closed_at=int(details.end_at) if details.end_at else None,
         )
+
+    def _find_by_client_oid(self, symbol: str, client_oid: str) -> ExchangeOrder | None:
+        """KuCoin's client id lookup can miss an order that exists: a resting
+        stop, or an order that has triggered or finished. Search the stop
+        list, then the active and finished orders, and read a match by id."""
+        stop = next(
+            (
+                order
+                for order in self.list_protective_orders(symbol)
+                if order.client_oid == client_oid
+            ),
+            None,
+        )
+        if stop is not None:
+            # An untriggered stop is still resting: nothing has filled yet.
+            return ExchangeOrder(
+                order_id=stop.order_id,
+                client_oid=stop.client_oid,
+                symbol=stop.symbol,
+                side=stop.side,
+                order_type="market" if stop.limit_price is None else "limit",
+                status=OrderStatus.NEW,
+                size=stop.size or 0,
+                price=stop.limit_price or 0,
+                reduce_only=bool(stop.reduce_only),
+                is_conditional=True,
+                trigger_price=stop.trigger_price,
+                created_at=stop.created_at,
+                exchange_status="open",
+                is_active=True,
+                triggered=False,
+            )
+        for status in (
+            GetOrderListReq.StatusEnum.ACTIVE,
+            GetOrderListReq.StatusEnum.DONE,
+        ):
+            page = 1
+            while page <= MAX_ORDER_LIST_PAGES:
+                request = (
+                    GetOrderListReqBuilder()
+                    .set_symbol(symbol)
+                    .set_status(status)
+                    .set_current_page(page)
+                    .set_page_size(100)
+                    .build()
+                )
+                history = self.futures_order_api.get_order_list(request)
+                match = next(
+                    (
+                        row
+                        for row in history.items or []
+                        if row.client_oid == client_oid and row.id
+                    ),
+                    None,
+                )
+                if match is not None:
+                    return self.get_order(symbol, order_id=str(match.id))
+                if page >= (history.total_page or 1):
+                    break
+                page += 1
+        return None
 
     def list_fills(
         self,

@@ -187,22 +187,23 @@ from pybinbot.apis.binbot.exceptions import (
 )
 from pybinbot.apis.coingecko import CoinGecko
 from pybinbot.apis.kucoin.base import KucoinApi
-from pybinbot.apis.kucoin.exceptions import KucoinErrors
+from pybinbot.apis.kucoin.exceptions import KucoinErrors, KucoinOrderRejected
 from pybinbot.apis.kucoin.rest import KucoinRest
 from pybinbot.apis.kucoin.orders import KucoinOrders
 from pybinbot.apis.kucoin.market import KucoinMarket
 from pybinbot.apis.kucoin.futures import KucoinFutures
-from pybinbot.apis.okx.exceptions import OkxAccountErrors, OkxErrors
+from pybinbot.apis.okx.exceptions import OkxAccountErrors, OkxErrors, OkxOrderRejected
 from pybinbot.apis.okx.rest import OkxRest
 from pybinbot.apis.okx.futures import OkxFutures
 from pybinbot.apis.hyperliquid.exceptions import (
     HyperliquidAccountErrors,
     HyperliquidErrors,
+    HyperliquidOrderRejected,
 )
 from pybinbot.apis.hyperliquid.rest import HyperliquidRateLimiter, HyperliquidRest
 from pybinbot.apis.hyperliquid.futures_public import HyperliquidFuturesPublic
 from pybinbot.apis.hyperliquid.futures import HyperliquidFutures
-from pybinbot.apis.futures_exchange import FuturesExchange
+from pybinbot.apis.futures_exchange import FuturesExchange, OrderRejected
 from pybinbot.models.futures_exchange import (
     ContractSpec,
     ExchangeOrder,
@@ -385,21 +386,25 @@ __all__ = [
     "BinanceApi",
     "KucoinApi",
     "KucoinErrors",
+    "KucoinOrderRejected",
     "KucoinRest",
     "KucoinOrders",
     "KucoinMarket",
     "KucoinFutures",
     "OkxErrors",
+    "OkxOrderRejected",
     "OkxAccountErrors",
     "OkxRest",
     "OkxFutures",
     "HyperliquidErrors",
+    "HyperliquidOrderRejected",
     "HyperliquidAccountErrors",
     "HyperliquidRateLimiter",
     "HyperliquidRest",
     "HyperliquidFuturesPublic",
     "HyperliquidFutures",
     "FuturesExchange",
+    "OrderRejected",
     "ContractSpec",
     "ExchangeOrder",
     "Fill",
