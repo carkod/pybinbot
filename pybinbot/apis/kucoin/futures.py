@@ -1147,6 +1147,9 @@ class KucoinFutures(KucoinFuturesPublicApi):
             min_size=float(info.lot_size or 0),
             tick_size=float(info.tick_size or 0),
             max_leverage=int(info.max_leverage) if info.max_leverage else None,
+            taker_fee_rate=(
+                float(info.taker_fee_rate) if info.taker_fee_rate is not None else None
+            ),
         )
 
     def get_order_book(self, symbol: str, depth: int = 20) -> OrderBookSnapshot:
@@ -1241,6 +1244,9 @@ class KucoinFutures(KucoinFuturesPublicApi):
             if is_order_not_found(exc):
                 return None
             raise
+        if not details.id:
+            # A missing id is not "not found": the caller must not record it.
+            raise ValueError(f"KuCoin sent an order without an id: {details!r}")
         status = OrderStatus.map_from_kucoin_status(details.status.value)
         filled_size = float(details.filled_size or 0)
         size = float(details.size or 0)

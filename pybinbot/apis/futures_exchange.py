@@ -53,6 +53,19 @@ class FuturesExchange(Protocol):
         [open_time_ms, open, high, low, close, volume, turnover]."""
         ...
 
+    def get_ui_klines(
+        self,
+        symbol: str,
+        interval: str,
+        limit: int | None = None,
+        start_time: int | None = None,
+        end_time: int | None = None,
+    ) -> list[Kline]:
+        """Candles as the exchange's own chart shows them, oldest first,
+        including the one still open: [open_time_ms, open, high, low, close,
+        volume, close_time_ms]. `interval` takes KuCoin names (15min, 1hour)."""
+        ...
+
     def get_order_book(self, symbol: str, depth: int = 20) -> OrderBookSnapshot: ...
 
     def get_open_interest(self, symbol: str) -> str:
