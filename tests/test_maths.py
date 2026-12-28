@@ -3,6 +3,7 @@ import pytest
 from pybinbot.shared import maths
 from pybinbot.shared.enums import Position
 from pybinbot.shared.maths import (
+    protective_stop_price,
     ceil_price_to_tick,
     floor_price_to_tick,
     resolve_tick_size,
@@ -267,3 +268,28 @@ def test_to_float_never_reads_a_broken_value_as_zero():
 )
 def test_stop_direction_and_side_select_stop_loss_or_take_profit(side, stop, is_loss):
     assert maths.stop_is_loss(side, stop) is is_loss
+
+
+@pytest.mark.parametrize(
+    "anchor,pct,direction,expected",
+    [
+        (100.0, 2.34, 1, 97.65),
+        (100.0, 2.34, -1, 102.35),
+        (0.14, 5.0, -1, 0.147),
+        (0.00004, 1.0, 1, 0.0),
+        (1.0, 150.0, 1, 0.0),
+    ],
+)
+def test_protective_stop_rounds_away_from_the_market(
+    anchor: float, pct: float, direction: int, expected: float
+) -> None:
+    tick = 0.05 if anchor == 100.0 else 0.0001
+    assert protective_stop_price(anchor, pct, direction, tick) == expected
+
+
+@pytest.mark.parametrize("anchor,direction", [(1.25, 1), (1.22, -1)])
+def test_protective_stop_does_not_cross_its_floor(
+    anchor: float, direction: int
+) -> None:
+    stop = protective_stop_price(anchor, 5, direction, 0.0001, floor_at=1.2345)
+    assert stop == 1.2345
