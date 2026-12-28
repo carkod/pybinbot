@@ -177,6 +177,16 @@ class Fill(BaseModel):
     size: float
     price: float
     fee: float = 0
+    closed_pnl: float | None = Field(
+        default=None,
+        description="Price P&L this fill closed, in the settlement currency. "
+        "None where the exchange does not report it per fill.",
+    )
+    start_position: float | None = Field(
+        default=None,
+        description="Signed position size before this fill, negative when "
+        "short. None where the exchange does not report it per fill.",
+    )
     time: int = Field(description="Execution time in milliseconds")
     order_type: str | None = Field(
         default=None, description="limit or market, when the exchange reports it"

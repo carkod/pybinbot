@@ -30,9 +30,14 @@ from pybinbot.apis.hyperliquid.exceptions import (
 )
 from pybinbot.apis.hyperliquid.futures_public import (
     MAX_PAGES,
+    SPEC_TTL_SECONDS,
     HyperliquidFuturesPublic,
 )
-from pybinbot.apis.hyperliquid.helpers import dex_of, side_from_code
+from pybinbot.apis.hyperliquid.helpers import (
+    dex_of,
+    first_position_pnl,
+    side_from_code,
+)
 from pybinbot.apis.hyperliquid.rest import LIGHT_INFO_WEIGHT
 from pybinbot.models.futures_exchange import (
     ExchangeOrder,
@@ -56,6 +61,7 @@ from pybinbot.shared.maths import stop_is_loss, to_float
 MARKET_SLIPPAGE = 0.05
 FILLS_WEIGHT = 120  # userFills adds 1 per 20 fills, up to 2000 fills
 FILLS_PAGE_SIZE = 2000
+FILLS_RETAINED = 10000  # userFillsByTime serves only the newest 10000 fills
 FILL_SIZE_TOLERANCE = 1e-9
 TIME_IN_FORCE = {TimeInForce.gtc: "Gtc", TimeInForce.ioc: "Ioc"}
 
@@ -64,6 +70,7 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._account_verified = False
+        self._fees: tuple[float, dict[str, Any]] | None = None
 
     # ------------------------------------------------------------------
     # Account
@@ -172,6 +179,49 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
             if self.collateral_currency(dex) == currency
             for position in self._positions(dex)
         ]
+
+    def _user_fees(self) -> dict[str, Any]:
+        """The account's fee tier, cached like contract metadata so that a
+        rate for every symbol costs one request."""
+        if self._fees is None or time() - self._fees[0] >= SPEC_TTL_SECONDS:
+            self._fees = (time(), self.call(self.info.user_fees, self.account))
+        return self._fees[1]
+
+    def get_taker_fee_rate(self, symbol: str) -> float:
+        """The taker fee this account pays on `symbol`, as a ratio of notional.
+
+        It is the account's tier rate (which includes any staking discount)
+        less the referral discount. A HIP-3 market scales it by the deployer
+        fee scale and growth mode of the asset. The aligned-quote discount is
+        not applied, so for such a market the rate is slightly high.
+        """
+        fees = self._user_fees()
+        rate = to_float(fees.get("userCrossRate")) * (
+            1 - to_float(fees.get("activeReferralDiscount"))
+        )
+        if not dex_of(symbol):
+            return rate
+        asset = self._asset(symbol)
+        scale = to_float(asset.get("deployerFeeScale"))
+        rate *= scale + 1 if scale < 1 else scale * 2
+        return rate * 0.1 if asset.get("growthMode") == "enabled" else rate
+
+    def get_position_realised_pnl(self, symbol: str, opened_at: int) -> float:
+        """Result of the fills of the first position on `symbol` opened at or
+        after `opened_at` (ms): closed price P&L less fill fees. Negative is a
+        cost. Funding is not included, unlike KuCoin's `realised_pnl`.
+
+        `opened_at` must be at or before the position's opening fill. Fills of
+        an older position are skipped, and later positions are not counted;
+        see `first_position_pnl`.
+
+        Raises ValueError when the fills cannot show the whole position, so
+        unknown is never 0.
+        """
+        rows = self._fill_rows(opened_at)
+        if len({row.get("tid") for row in rows}) >= FILLS_RETAINED:
+            raise ValueError(f"Hyperliquid may have dropped fills since {opened_at}")
+        return first_position_pnl(self._order_fills(rows, symbol, None))
 
     def set_futures_leverage(self, symbol: str, leverage: int) -> object:
         return self.act(self.exchange.update_leverage, leverage, symbol, False)
@@ -635,6 +685,12 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
                 size=to_float(row.get("sz")),
                 price=to_float(row.get("px")),
                 fee=to_float(row.get("fee")),
+                closed_pnl=None
+                if row.get("closedPnl") is None
+                else to_float(row["closedPnl"]),
+                start_position=None
+                if row.get("startPosition") is None
+                else to_float(row["startPosition"]),
                 time=int(row.get("time") or 0),
             )
         return list(fills.values())

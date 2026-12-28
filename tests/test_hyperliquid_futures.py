@@ -153,6 +153,12 @@ def api() -> Any:
         query_order_by_oid=Mock(return_value=order_status()),
         query_order_by_cloid=Mock(return_value=order_status()),
         user_fills=Mock(return_value=[]),
+        user_fees=Mock(
+            return_value={
+                "userCrossRate": "0.00045",
+                "activeReferralDiscount": "0.04",
+            }
+        ),
         user_fills_by_time=Mock(return_value=[]),
         frontend_open_orders=Mock(return_value=[]),
     )
@@ -1147,3 +1153,161 @@ def test_public_client_reads_market_data_without_credentials() -> None:
     assert public.get_ticker_price("GALA") == 0.000908
     assert not hasattr(public, "get_balance")
     assert not isinstance(public, FuturesExchange)
+
+
+class TestPositionCosts:
+    def test_account_fees_are_read_once_for_many_symbols(self, api: Any) -> None:
+        api.get_taker_fee_rate("BTC")
+        api.get_taker_fee_rate("GALA")
+        api.info.user_fees.assert_called_once_with(ACCOUNT)
+
+    def test_main_dex_taker_rate_applies_the_referral_discount(self, api: Any) -> None:
+        assert api.get_taker_fee_rate("BTC") == pytest.approx(0.000432)
+
+    @pytest.mark.parametrize(
+        "scale,growth,expected",
+        [
+            ("1.0", None, 0.000864),
+            ("1.0", "enabled", 0.0000864),
+            ("0.5", None, 0.000648),
+        ],
+    )
+    def test_hip3_taker_rate_follows_the_asset_fee_scale(
+        self, api: Any, scale: str, growth: str | None, expected: float
+    ) -> None:
+        api._asset = Mock(
+            return_value={"deployerFeeScale": scale, "growthMode": growth}
+        )
+        assert api.get_taker_fee_rate("xyz:TSLA") == pytest.approx(expected)
+
+    @staticmethod
+    def opener(**overrides: Any) -> dict[str, Any]:
+        row = {
+            "tid": 1,
+            "time": 3000,
+            "startPosition": "0.0",
+            "closedPnl": "0",
+            "fee": "1",
+            "sz": "1",
+        }
+        return fill(**(row | overrides))
+
+    @classmethod
+    def closer(cls, **overrides: Any) -> dict[str, Any]:
+        row = {
+            "tid": 2,
+            "time": 4000,
+            "side": "A",
+            "startPosition": "1",
+            "closedPnl": "10",
+        }
+        return cls.opener(**(row | overrides))
+
+    def test_realised_pnl_is_closed_pnl_less_fill_fees(self, api: Any) -> None:
+        api.info.user_fills_by_time.return_value = [self.opener(), self.closer()]
+        assert api.get_position_realised_pnl("BTC", 2000) == pytest.approx(8)
+
+    def test_a_reopened_position_does_not_change_the_old_total(self, api: Any) -> None:
+        api.info.user_fills_by_time.return_value = [
+            self.opener(),
+            self.closer(),
+            self.opener(tid=3, time=5000),
+        ]
+        assert api.get_position_realised_pnl("BTC", 2000) == pytest.approx(8)
+
+    def test_a_reversal_counts_only_the_closing_part_of_its_fee(self, api: Any) -> None:
+        api.info.user_fills_by_time.return_value = [
+            self.opener(),
+            self.closer(sz="4"),
+        ]
+        assert api.get_position_realised_pnl("BTC", 2000) == pytest.approx(8.75)
+
+    def test_an_add_in_the_opening_millisecond_is_counted(self, api: Any) -> None:
+        api.info.user_fills_by_time.return_value = [
+            self.opener(tid=2, startPosition="1"),
+            self.opener(),
+            self.closer(tid=3, sz="2", startPosition="2"),
+        ]
+        assert api.get_position_realised_pnl("BTC", 2000) == pytest.approx(7)
+
+    def trade(
+        self, tid: int, time: int, side: str, start: str, pnl: str = "0", **more: Any
+    ) -> dict[str, Any]:
+        return self.opener(
+            tid=tid,
+            time=time,
+            side=side,
+            startPosition=start,
+            closedPnl=pnl,
+            **more,
+        )
+
+    @pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (2, 0, 1)])
+    def test_tied_fills_count_in_any_response_order(
+        self, api: Any, order: tuple[int, ...]
+    ) -> None:
+        tied = [
+            self.trade(2, 4000, "B", "1"),
+            self.trade(3, 4000, "A", "2", "4"),
+            self.trade(4, 4000, "A", "1", "10"),
+        ]
+        api.info.user_fills_by_time.return_value = [
+            self.opener(),
+            *(tied[index] for index in order),
+        ]
+        assert api.get_position_realised_pnl("BTC", 2000) == pytest.approx(10)
+
+    def test_a_close_and_reopen_in_one_millisecond_is_unavailable(
+        self, api: Any
+    ) -> None:
+        api.info.user_fills_by_time.return_value = [
+            self.opener(),
+            self.closer(),
+            self.opener(tid=3, time=4000),
+        ]
+        with pytest.raises(ValueError, match="no known order"):
+            api.get_position_realised_pnl("BTC", 2000)
+
+    def test_a_position_opened_by_a_reversal_pays_its_share_of_the_fee(
+        self, api: Any
+    ) -> None:
+        api.info.user_fills_by_time.return_value = [
+            self.trade(1, 3000, "A", "1", "10", sz="4"),
+            self.trade(2, 4000, "B", "-3", "6", sz="3"),
+        ]
+        assert api.get_position_realised_pnl("BTC", 3000) == pytest.approx(4.25)
+
+    def test_an_older_position_is_skipped(self, api: Any) -> None:
+        api.info.user_fills_by_time.return_value = [
+            self.closer(tid=1, time=3000, closedPnl="99"),
+            self.opener(tid=2, time=4000),
+            self.closer(tid=3, time=5000),
+        ]
+        assert api.get_position_realised_pnl("BTC", 2000) == pytest.approx(8)
+
+    def test_a_missing_middle_fill_is_unavailable(self, api: Any) -> None:
+        api.info.user_fills_by_time.return_value = [
+            self.opener(),
+            self.closer(startPosition="2", sz="2"),
+        ]
+        with pytest.raises(ValueError, match="a gap"):
+            api.get_position_realised_pnl("BTC", 2000)
+
+    def test_a_missing_opener_makes_the_total_unavailable(self, api: Any) -> None:
+        api.info.user_fills_by_time.return_value = [self.closer()]
+        with pytest.raises(ValueError, match="no position that opens"):
+            api.get_position_realised_pnl("BTC", 2000)
+
+    def test_a_full_fill_window_is_unavailable(self, api: Any, monkeypatch) -> None:
+        monkeypatch.setattr(
+            "pybinbot.apis.hyperliquid.futures.FILLS_RETAINED", 2, raising=True
+        )
+        api.info.user_fills_by_time.return_value = [self.opener(), self.closer()]
+        with pytest.raises(ValueError, match="dropped"):
+            api.get_position_realised_pnl("BTC", 2000)
+
+    @pytest.mark.parametrize("rows", [[], [fill()]], ids=["no-fills", "no-pnl"])
+    def test_unknown_costs_are_never_zero(self, api: Any, rows: list) -> None:
+        api.info.user_fills_by_time.return_value = rows
+        with pytest.raises(ValueError):
+            api.get_position_realised_pnl("BTC", 2000)
