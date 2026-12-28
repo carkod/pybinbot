@@ -1156,6 +1156,11 @@ def test_public_client_reads_market_data_without_credentials() -> None:
 
 
 class TestPositionCosts:
+    def test_account_fees_are_read_once_for_many_symbols(self, api: Any) -> None:
+        api.get_taker_fee_rate("BTC")
+        api.get_taker_fee_rate("GALA")
+        api.info.user_fees.assert_called_once_with(ACCOUNT)
+
     def test_main_dex_taker_rate_applies_the_referral_discount(self, api: Any) -> None:
         assert api.get_taker_fee_rate("BTC") == pytest.approx(0.000432)
 
