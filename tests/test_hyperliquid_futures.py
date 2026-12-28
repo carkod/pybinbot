@@ -1180,12 +1180,69 @@ class TestPositionCosts:
         )
         assert api.get_taker_fee_rate("xyz:TSLA") == pytest.approx(expected)
 
+    @staticmethod
+    def opener(**overrides: Any) -> dict[str, Any]:
+        row = {
+            "tid": 1,
+            "time": 3000,
+            "startPosition": "0.0",
+            "closedPnl": "0",
+            "fee": "1",
+            "sz": "1",
+        }
+        return fill(**(row | overrides))
+
+    @classmethod
+    def closer(cls, **overrides: Any) -> dict[str, Any]:
+        row = {
+            "tid": 2,
+            "time": 4000,
+            "side": "A",
+            "startPosition": "1",
+            "closedPnl": "10",
+        }
+        return cls.opener(**(row | overrides))
+
     def test_realised_pnl_is_closed_pnl_less_fill_fees(self, api: Any) -> None:
+        api.info.user_fills_by_time.return_value = [self.opener(), self.closer()]
+        assert api.get_position_realised_pnl("BTC", 2000) == pytest.approx(8)
+
+    def test_a_reopened_position_does_not_change_the_old_total(self, api: Any) -> None:
         api.info.user_fills_by_time.return_value = [
-            fill(tid=1, fee="0.04", closedPnl="0.0"),
-            fill(tid=2, side="A", fee="0.02", closedPnl="0.5"),
+            self.opener(),
+            self.closer(),
+            self.opener(tid=3, time=5000),
         ]
-        assert api.get_position_realised_pnl("BTC", 2000) == pytest.approx(0.44)
+        assert api.get_position_realised_pnl("BTC", 2000) == pytest.approx(8)
+
+    def test_a_reversal_counts_only_the_closing_part_of_its_fee(self, api: Any) -> None:
+        api.info.user_fills_by_time.return_value = [
+            self.opener(),
+            self.closer(sz="4"),
+        ]
+        assert api.get_position_realised_pnl("BTC", 2000) == pytest.approx(8.75)
+
+    def test_fills_of_one_millisecond_are_ordered_by_start_position(
+        self, api: Any
+    ) -> None:
+        api.info.user_fills_by_time.return_value = [
+            self.closer(time=3000),
+            self.opener(),
+        ]
+        assert api.get_position_realised_pnl("BTC", 2000) == pytest.approx(8)
+
+    def test_a_missing_opener_makes_the_total_unavailable(self, api: Any) -> None:
+        api.info.user_fills_by_time.return_value = [self.closer()]
+        with pytest.raises(ValueError, match="from its opening"):
+            api.get_position_realised_pnl("BTC", 2000)
+
+    def test_a_full_fill_window_is_unavailable(self, api: Any, monkeypatch) -> None:
+        monkeypatch.setattr(
+            "pybinbot.apis.hyperliquid.futures.FILLS_RETAINED", 2, raising=True
+        )
+        api.info.user_fills_by_time.return_value = [self.opener(), self.closer()]
+        with pytest.raises(ValueError, match="dropped"):
+            api.get_position_realised_pnl("BTC", 2000)
 
     @pytest.mark.parametrize("rows", [[], [fill()]], ids=["no-fills", "no-pnl"])
     def test_unknown_costs_are_never_zero(self, api: Any, rows: list) -> None:
