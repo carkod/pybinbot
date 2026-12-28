@@ -30,6 +30,7 @@ from pybinbot.apis.hyperliquid.exceptions import (
 )
 from pybinbot.apis.hyperliquid.futures_public import (
     MAX_PAGES,
+    SPEC_TTL_SECONDS,
     HyperliquidFuturesPublic,
 )
 from pybinbot.apis.hyperliquid.helpers import dex_of, side_from_code
@@ -64,6 +65,7 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._account_verified = False
+        self._fees: tuple[float, dict[str, Any]] | None = None
 
     # ------------------------------------------------------------------
     # Account
@@ -173,6 +175,13 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
             for position in self._positions(dex)
         ]
 
+    def _user_fees(self) -> dict[str, Any]:
+        """The account's fee tier, cached like contract metadata so that a
+        rate for every symbol costs one request."""
+        if self._fees is None or time() - self._fees[0] >= SPEC_TTL_SECONDS:
+            self._fees = (time(), self.call(self.info.user_fees, self.account))
+        return self._fees[1]
+
     def get_taker_fee_rate(self, symbol: str) -> float:
         """The taker fee this account pays on `symbol`, as a ratio of notional.
 
@@ -181,7 +190,7 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
         fee scale and growth mode of the asset. The aligned-quote discount is
         not applied, so for such a market the rate is slightly high.
         """
-        fees = self.call(self.info.user_fees, self.account)
+        fees = self._user_fees()
         rate = to_float(fees.get("userCrossRate")) * (
             1 - to_float(fees.get("activeReferralDiscount"))
         )
