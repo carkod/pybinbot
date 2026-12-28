@@ -33,7 +33,11 @@ from pybinbot.apis.hyperliquid.futures_public import (
     SPEC_TTL_SECONDS,
     HyperliquidFuturesPublic,
 )
-from pybinbot.apis.hyperliquid.helpers import dex_of, side_from_code
+from pybinbot.apis.hyperliquid.helpers import (
+    dex_of,
+    first_position_pnl,
+    side_from_code,
+)
 from pybinbot.apis.hyperliquid.rest import LIGHT_INFO_WEIGHT
 from pybinbot.models.futures_exchange import (
     ExchangeOrder,
@@ -57,6 +61,7 @@ from pybinbot.shared.maths import stop_is_loss, to_float
 MARKET_SLIPPAGE = 0.05
 FILLS_WEIGHT = 120  # userFills adds 1 per 20 fills, up to 2000 fills
 FILLS_PAGE_SIZE = 2000
+FILLS_RETAINED = 10000  # userFillsByTime serves only the newest 10000 fills
 FILL_SIZE_TOLERANCE = 1e-9
 TIME_IN_FORCE = {TimeInForce.gtc: "Gtc", TimeInForce.ioc: "Ioc"}
 
@@ -202,24 +207,21 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
         return rate * 0.1 if asset.get("growthMode") == "enabled" else rate
 
     def get_position_realised_pnl(self, symbol: str, opened_at: int) -> float:
-        """Result of the fills of the position opened at `opened_at`: closed
-        price P&L less fill fees. Negative is a cost. Funding is not included,
-        unlike KuCoin's `realised_pnl`.
+        """Result of the fills of the first position on `symbol` opened at or
+        after `opened_at` (ms): closed price P&L less fill fees. Negative is a
+        cost. Funding is not included, unlike KuCoin's `realised_pnl`.
 
-        `opened_at` (ms) must be at or before the position's first fill, and
-        after the last fill of an earlier position on `symbol`. The position
-        payload has no such total.
-        Raises ValueError when no fill is found, so unknown is never 0.
+        `opened_at` must be at or before the position's opening fill. Fills of
+        an older position are skipped, and later positions are not counted;
+        see `first_position_pnl`.
+
+        Raises ValueError when the fills cannot show the whole position, so
+        unknown is never 0.
         """
-        fills = self.list_fills(symbol, start_at=opened_at)
-        if not fills:
-            raise ValueError(f"Hyperliquid has no fills of {symbol} since {opened_at}")
-        total = 0.0
-        for fill in fills:
-            if fill.closed_pnl is None:
-                raise ValueError(f"Hyperliquid sent no closedPnl for {fill.trade_id}")
-            total += fill.closed_pnl - fill.fee
-        return total
+        rows = self._fill_rows(opened_at)
+        if len({row.get("tid") for row in rows}) >= FILLS_RETAINED:
+            raise ValueError(f"Hyperliquid may have dropped fills since {opened_at}")
+        return first_position_pnl(self._order_fills(rows, symbol, None))
 
     def set_futures_leverage(self, symbol: str, leverage: int) -> object:
         return self.act(self.exchange.update_leverage, leverage, symbol, False)
@@ -686,6 +688,9 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
                 closed_pnl=None
                 if row.get("closedPnl") is None
                 else to_float(row["closedPnl"]),
+                start_position=None
+                if row.get("startPosition") is None
+                else to_float(row["startPosition"]),
                 time=int(row.get("time") or 0),
             )
         return list(fills.values())
