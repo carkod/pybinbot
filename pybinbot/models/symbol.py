@@ -80,6 +80,14 @@ class SymbolModel(BaseModel):
         "5), on top of the price_precision decimal limit. None where the "
         "exchange uses a fixed tick_size. Round with tick_size_at_price.",
     )
+    taker_fee_rate: float | None = Field(
+        default=None,
+        ge=0,
+        lt=1,
+        description="Taker fee as a ratio of notional (0.0006 is 0.06%) that "
+        "the trading account pays on this contract. None until the symbol is "
+        "re-ingested.",
+    )
     max_leverage: int | None = Field(
         default=None,
         description="Highest leverage this exchange allows for the symbol. "

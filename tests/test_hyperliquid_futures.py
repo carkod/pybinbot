@@ -153,6 +153,12 @@ def api() -> Any:
         query_order_by_oid=Mock(return_value=order_status()),
         query_order_by_cloid=Mock(return_value=order_status()),
         user_fills=Mock(return_value=[]),
+        user_fees=Mock(
+            return_value={
+                "userCrossRate": "0.00045",
+                "activeReferralDiscount": "0.04",
+            }
+        ),
         user_fills_by_time=Mock(return_value=[]),
         frontend_open_orders=Mock(return_value=[]),
     )
@@ -1147,3 +1153,37 @@ def test_public_client_reads_market_data_without_credentials() -> None:
     assert public.get_ticker_price("GALA") == 0.000908
     assert not hasattr(public, "get_balance")
     assert not isinstance(public, FuturesExchange)
+
+
+class TestPositionCosts:
+    def test_main_dex_taker_rate_applies_the_referral_discount(self, api: Any) -> None:
+        assert api.get_taker_fee_rate("BTC") == pytest.approx(0.000432)
+
+    @pytest.mark.parametrize(
+        "scale,growth,expected",
+        [
+            ("1.0", None, 0.000864),
+            ("1.0", "enabled", 0.0000864),
+            ("0.5", None, 0.000648),
+        ],
+    )
+    def test_hip3_taker_rate_follows_the_asset_fee_scale(
+        self, api: Any, scale: str, growth: str | None, expected: float
+    ) -> None:
+        api._asset = Mock(
+            return_value={"deployerFeeScale": scale, "growthMode": growth}
+        )
+        assert api.get_taker_fee_rate("xyz:TSLA") == pytest.approx(expected)
+
+    def test_realised_pnl_is_closed_pnl_less_fill_fees(self, api: Any) -> None:
+        api.info.user_fills_by_time.return_value = [
+            fill(tid=1, fee="0.04", closedPnl="0.0"),
+            fill(tid=2, side="A", fee="0.02", closedPnl="0.5"),
+        ]
+        assert api.get_position_realised_pnl("BTC", 2000) == pytest.approx(0.44)
+
+    @pytest.mark.parametrize("rows", [[], [fill()]], ids=["no-fills", "no-pnl"])
+    def test_unknown_costs_are_never_zero(self, api: Any, rows: list) -> None:
+        api.info.user_fills_by_time.return_value = rows
+        with pytest.raises(ValueError):
+            api.get_position_realised_pnl("BTC", 2000)

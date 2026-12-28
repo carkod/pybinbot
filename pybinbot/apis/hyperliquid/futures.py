@@ -173,6 +173,45 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
             for position in self._positions(dex)
         ]
 
+    def get_taker_fee_rate(self, symbol: str) -> float:
+        """The taker fee this account pays on `symbol`, as a ratio of notional.
+
+        It is the account's tier rate (which includes any staking discount)
+        less the referral discount. A HIP-3 market scales it by the deployer
+        fee scale and growth mode of the asset. The aligned-quote discount is
+        not applied, so for such a market the rate is slightly high.
+        """
+        fees = self.call(self.info.user_fees, self.account)
+        rate = to_float(fees.get("userCrossRate")) * (
+            1 - to_float(fees.get("activeReferralDiscount"))
+        )
+        if not dex_of(symbol):
+            return rate
+        asset = self._asset(symbol)
+        scale = to_float(asset.get("deployerFeeScale"))
+        rate *= scale + 1 if scale < 1 else scale * 2
+        return rate * 0.1 if asset.get("growthMode") == "enabled" else rate
+
+    def get_position_realised_pnl(self, symbol: str, opened_at: int) -> float:
+        """Result of the fills of the position opened at `opened_at`: closed
+        price P&L less fill fees. Negative is a cost. Funding is not included,
+        unlike KuCoin's `realised_pnl`.
+
+        `opened_at` (ms) must be at or before the position's first fill, and
+        after the last fill of an earlier position on `symbol`. The position
+        payload has no such total.
+        Raises ValueError when no fill is found, so unknown is never 0.
+        """
+        fills = self.list_fills(symbol, start_at=opened_at)
+        if not fills:
+            raise ValueError(f"Hyperliquid has no fills of {symbol} since {opened_at}")
+        total = 0.0
+        for fill in fills:
+            if fill.closed_pnl is None:
+                raise ValueError(f"Hyperliquid sent no closedPnl for {fill.trade_id}")
+            total += fill.closed_pnl - fill.fee
+        return total
+
     def set_futures_leverage(self, symbol: str, leverage: int) -> object:
         return self.act(self.exchange.update_leverage, leverage, symbol, False)
 
@@ -635,6 +674,9 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
                 size=to_float(row.get("sz")),
                 price=to_float(row.get("px")),
                 fee=to_float(row.get("fee")),
+                closed_pnl=None
+                if row.get("closedPnl") is None
+                else to_float(row["closedPnl"]),
                 time=int(row.get("time") or 0),
             )
         return list(fills.values())
