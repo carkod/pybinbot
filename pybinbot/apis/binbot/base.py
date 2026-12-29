@@ -10,7 +10,6 @@ from pybinbot import (
     BotBase,
     BotResponse,
     BotUpdate,
-    NULLABLE_BOT_FIELDS,
     BotModel,
     BulkDeleteRequest,
     ExchangeId,
@@ -132,6 +131,15 @@ class BinbotApi:
         self.bb_activate_bot_url = f"{bb_base_url}/bot/activate"
         self.bb_active_pairs = f"{bb_base_url}/bot/active-pairs"
         self.bb_deactivate_bot_url = f"{bb_base_url}/bot/deactivate"
+
+        # paper trading bots: simulated fills, same bot model as live bots
+        self.bb_paper_trading_url = f"{bb_base_url}/paper-trading"
+        self.bb_activate_paper_bot_url = f"{bb_base_url}/paper-trading/activate"
+        self.bb_paper_active_pairs = f"{bb_base_url}/paper-trading/active-pairs"
+        self.bb_deactivate_paper_bot_url = f"{bb_base_url}/paper-trading/deactivate"
+        self.bb_paper_autotrade_settings_url = (
+            f"{bb_base_url}/autotrade-settings/paper-trading"
+        )
 
         # service account login
         if not self.token:
@@ -318,7 +326,53 @@ class BinbotApi:
         bot_name: str | None = None,
         page_size: int = 200,
     ) -> list[BotModel]:
-        """Return all matching bots, paging through the API and deduplicating UUIDs."""
+        """Return all matching live bots (GET /bot), paging through the API
+        and deduplicating UUIDs."""
+        return self._list_bots(
+            self.bb_bot_url,
+            status=status,
+            include_closed=include_closed,
+            start_date=start_date,
+            end_date=end_date,
+            bot_name=bot_name,
+            page_size=page_size,
+        )
+
+    def get_paper_bots(
+        self,
+        *,
+        status: Status | None = None,
+        include_closed: bool = False,
+        start_date: int | None = None,
+        end_date: int | None = None,
+        bot_name: str | None = None,
+        page_size: int = 200,
+    ) -> list[BotModel]:
+        """Return all matching paper trading bots (GET /paper-trading), with
+        the same filters and paging as get_bots."""
+        return self._list_bots(
+            self.bb_paper_trading_url,
+            status=status,
+            include_closed=include_closed,
+            start_date=start_date,
+            end_date=end_date,
+            bot_name=bot_name,
+            page_size=page_size,
+        )
+
+    def _list_bots(
+        self,
+        url: str,
+        *,
+        status: Status | None,
+        include_closed: bool,
+        start_date: int | None,
+        end_date: int | None,
+        bot_name: str | None,
+        page_size: int,
+    ) -> list[BotModel]:
+        """Page through a bot list route (live or paper trading) and
+        deduplicate UUIDs."""
         if page_size <= 0:
             raise ValueError("page_size must be positive")
         filters = {
@@ -333,7 +387,7 @@ class BinbotApi:
         offset = 0
         while True:
             payload = self.request(
-                url=self.bb_bot_url,
+                url=url,
                 params={**params, "limit": page_size, "offset": offset},
                 timeout=(5, 30),
             )
@@ -567,6 +621,12 @@ class BinbotApi:
         data = self.request(url=self.bb_autotrade_settings_url)
         return AutotradeSettingsSchema.model_validate(data["data"])
 
+    def get_paper_autotrade_settings(self) -> AutotradeSettingsSchema:
+        """Autotrade settings of paper trading bots, kept apart from the live
+        ones (for example their own max_active_autotrade_bots)."""
+        data = self.request(url=self.bb_paper_autotrade_settings_url)
+        return AutotradeSettingsSchema.model_validate(data["data"])
+
     def get_bots_by_name(
         self, name: str, symbol: str, collection_name="bots"
     ) -> list[BotModel]:
@@ -686,21 +746,12 @@ class BinbotApi:
         HTTP 422, raised here as BinbotErrors. activate_bot can instead fail
         with HTTP 200 and error=1, so callers must check BotResponse.error.
         """
-        unknown = sorted(set(fields) - set(BotUpdate.model_fields))
-        if unknown:
-            raise TypeError(f"edit_bot got unknown bot fields: {', '.join(unknown)}")
-        nulled = sorted(
-            name
-            for name, value in fields.items()
-            if value is None and name not in NULLABLE_BOT_FIELDS
-        )
-        if nulled:
-            raise ValueError(f"These bot fields cannot be None: {', '.join(nulled)}")
-        update = BotUpdate(**fields)
         response = self.request(
             url=f"{self.bb_bot_url}/{bot_id}",
             method="PUT",
-            json=update.model_dump(mode="json", exclude_unset=True),
+            json=BotUpdate.from_edit_fields(fields).model_dump(
+                mode="json", exclude_unset=True
+            ),
         )
         return BotResponse.model_validate(response)
 
@@ -716,6 +767,44 @@ class BinbotApi:
         response = self.request(
             method="POST",
             url=f"{self.bb_deactivate_bot_url}/{bot_id}",
+            params={"algorithmic_close": algorithmic_close},
+        )
+        return BotResponse.model_validate(response)
+
+    def create_paper_bot(self, bot: BotBase) -> BotResponse:
+        """Create a paper trading bot with POST /paper-trading. Like
+        create_bot, only the fields you set are sent."""
+        response = self.request(
+            url=self.bb_paper_trading_url,
+            method="POST",
+            json=bot.model_dump(mode="json", exclude_unset=True),
+        )
+        return BotResponse.model_validate(response)
+
+    def edit_paper_bot(self, bot_id: str | UUID, **fields: Any) -> BotResponse:
+        """Change only the named fields of a paper trading bot with
+        PUT /paper-trading/{id}. The fields are validated as for edit_bot."""
+        response = self.request(
+            url=f"{self.bb_paper_trading_url}/{bot_id}",
+            method="PUT",
+            json=BotUpdate.from_edit_fields(fields).model_dump(
+                mode="json", exclude_unset=True
+            ),
+        )
+        return BotResponse.model_validate(response)
+
+    def activate_paper_bot(self, bot_id: str) -> BotResponse:
+        response = self.request(
+            url=f"{self.bb_activate_paper_bot_url}/{bot_id}", method="POST"
+        )
+        return BotResponse.model_validate(response)
+
+    def deactivate_paper_bot(
+        self, bot_id: str, algorithmic_close: bool = False
+    ) -> BotResponse:
+        response = self.request(
+            method="POST",
+            url=f"{self.bb_deactivate_paper_bot_url}/{bot_id}",
             params={"algorithmic_close": algorithmic_close},
         )
         return BotResponse.model_validate(response)
@@ -747,6 +836,13 @@ class BinbotApi:
         if res["data"] is None:
             return []
 
+        return res["data"]
+
+    def get_paper_active_pairs(self) -> list[str]:
+        """Distinct pairs of active paper trading bots."""
+        res = self.request(url=self.bb_paper_active_pairs, authenticate=True)
+        if res["data"] is None:
+            return []
         return res["data"]
 
     def filter_excluded_symbols(self) -> list[str]:
