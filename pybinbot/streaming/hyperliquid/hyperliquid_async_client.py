@@ -195,7 +195,12 @@ class AsyncHyperliquidWebsocketClient:
             # final state, so it is never sent as closed.
             self._open_candles.clear()
             if self.on_reconnect is not None:
-                self.on_reconnect()
+                # A failing hook must not keep every subscription offline:
+                # the client keeps reading the new connection.
+                try:
+                    self.on_reconnect()
+                except Exception:
+                    logger.exception("Hyperliquid reconnect hook failed")
         self._connected_before = True
         pinger = asyncio.create_task(self._ping(ws))
         try:

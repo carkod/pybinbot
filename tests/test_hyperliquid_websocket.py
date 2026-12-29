@@ -401,6 +401,27 @@ def test_on_reconnect_runs_after_a_reconnect_and_not_on_the_first_connection() -
     ]
 
 
+def test_a_failing_reconnect_hook_still_delivers_updates() -> None:
+    updates: list[tuple] = []
+
+    def broken_refresh() -> None:
+        raise RuntimeError("history store unavailable")
+
+    first = FakeWebsocket([message(candle(0))])
+    second = FakeWebsocket([message(candle(2 * FIFTEEN_MINUTES_MS))])
+    client = AsyncHyperliquidWebsocketClient(
+        on_candle=lambda *update: updates.append(update),
+        on_reconnect=broken_refresh,
+    )
+
+    run_with_sockets(
+        client, [first, second], before=lambda: client.subscribe_klines("BTC", "15min")
+    )
+
+    # The reconnected socket was read: its update reached the consumer.
+    assert [update[2][0] for update in updates] == [0, 2 * FIFTEEN_MINUTES_MS]
+
+
 def test_a_failing_callback_does_not_drop_the_connection() -> None:
     calls: list[int] = []
 
