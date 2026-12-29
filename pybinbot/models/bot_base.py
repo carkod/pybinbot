@@ -1,4 +1,4 @@
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 from uuid import UUID
 
 from pydantic import (
@@ -184,6 +184,24 @@ class BotUpdate(BotBase):
 
     # The one required BotBase field; an edit need not repeat it.
     pair: str = ""
+
+    @classmethod
+    def from_edit_fields(cls, fields: dict[str, Any]) -> "BotUpdate":
+        """Build the edit a client sends, stricter than BotUpdate(**fields):
+        an unknown field raises TypeError and None raises ValueError for a
+        field that cannot be empty, both before any request is made. Binbot's
+        server validates with BotUpdate itself, which ignores extra keys."""
+        unknown = sorted(set(fields) - set(cls.model_fields))
+        if unknown:
+            raise TypeError(f"edit got unknown bot fields: {', '.join(unknown)}")
+        nulled = sorted(
+            name
+            for name, value in fields.items()
+            if value is None and name not in NULLABLE_BOT_FIELDS
+        )
+        if nulled:
+            raise ValueError(f"These bot fields cannot be None: {', '.join(nulled)}")
+        return cls(**fields)
 
     # BotBase checks these across fields, against defaults for anything not
     # passed. A partial edit has to be judged against the saved bot instead, so
