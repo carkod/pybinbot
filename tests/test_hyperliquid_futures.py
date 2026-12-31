@@ -165,6 +165,7 @@ def api() -> Any:
     client.__dict__["exchange"] = SimpleNamespace(
         wallet=SimpleNamespace(address=AGENT),
         update_leverage=Mock(return_value={"status": "ok", "response": {}}),
+        update_isolated_margin=Mock(return_value={"status": "ok", "response": {}}),
         order=Mock(return_value=ok([{"resting": {"oid": 111}}])),
         cancel=Mock(return_value=ok(["success"])),
         bulk_cancel=Mock(return_value=ok(["success"])),
@@ -455,6 +456,16 @@ class TestOrders:
             )
 
         assert not isinstance(caught.value, OrderRejected)
+
+    @pytest.mark.parametrize(
+        ("amount", "sent"), [(12.5, 12.5), (-5.0, -5.0), (10 / 3, 3.333333)]
+    )
+    def test_isolated_margin_is_added_or_removed(
+        self, api: Any, amount: float, sent: float
+    ) -> None:
+        api.update_isolated_margin("BTC", amount)
+
+        api.exchange.update_isolated_margin.assert_called_once_with(sent, "BTC")
 
     def test_refused_action_raises(self, api: Any) -> None:
         api.exchange.update_leverage.return_value = {
