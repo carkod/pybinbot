@@ -226,6 +226,16 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
     def set_futures_leverage(self, symbol: str, leverage: int) -> object:
         return self.act(self.exchange.update_leverage, leverage, symbol, False)
 
+    def update_isolated_margin(self, symbol: str, amount: float) -> object:
+        """Move margin of an open isolated position, in the DEX's collateral
+        currency. A positive amount adds margin, a negative one removes it.
+        Hyperliquid refuses a removal below its transfer margin requirement,
+        and any removal on a strict isolated market."""
+        if not self._account_verified:
+            self.verify_account()
+        # The SDK refuses more than 6 decimals.
+        return self.act(self.exchange.update_isolated_margin, round(amount, 6), symbol)
+
     # ------------------------------------------------------------------
     # Orders
     # ------------------------------------------------------------------
