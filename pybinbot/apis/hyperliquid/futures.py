@@ -40,6 +40,7 @@ from pybinbot.apis.hyperliquid.helpers import (
 )
 from pybinbot.apis.hyperliquid.rest import LIGHT_INFO_WEIGHT
 from pybinbot.models.futures_exchange import (
+    ContractSpec,
     ExchangeOrder,
     Fill,
     FuturesBalance,
@@ -205,6 +206,16 @@ class HyperliquidFutures(HyperliquidFuturesPublic):
         scale = to_float(asset.get("deployerFeeScale"))
         rate *= scale + 1 if scale < 1 else scale * 2
         return rate * 0.1 if asset.get("growthMode") == "enabled" else rate
+
+    def get_contract_spec(self, symbol: str) -> ContractSpec:
+        """The market's rules, with this account's taker fee rate. The rate
+        stays None without an account address."""
+        spec = super().get_contract_spec(symbol)
+        if not self.account_address:
+            return spec
+        return spec.model_copy(
+            update={"taker_fee_rate": self.get_taker_fee_rate(symbol)}
+        )
 
     def get_position_realised_pnl(self, symbol: str, opened_at: int) -> float:
         """Result of the fills of the first position on `symbol` opened at or

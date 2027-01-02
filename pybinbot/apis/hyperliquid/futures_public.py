@@ -94,6 +94,11 @@ class HyperliquidFuturesPublic(HyperliquidRest):
         raise ValueError(f"Hyperliquid has no perp {symbol}")
 
     def get_contract_spec(self, symbol: str) -> ContractSpec:
+        return self._contract_rules(symbol)
+
+    def _contract_rules(self, symbol: str) -> ContractSpec:
+        """The market's public rules. Order formatting reads these, so that it
+        never waits on account data."""
         asset = self._asset(symbol)
         size_decimals = int(asset["szDecimals"])
         lot = 10.0**-size_decimals
@@ -114,7 +119,7 @@ class HyperliquidFuturesPublic(HyperliquidRest):
     ) -> float:
         """Round down to szDecimals. An opening order must be worth at least
         10 USDC; Hyperliquid refuses smaller ones."""
-        spec = self.get_contract_spec(symbol)
+        spec = self._contract_rules(symbol)
         lot = Decimal(str(spec.lot_size))
         rounded = (Decimal(str(size)) / lot).to_integral_value(
             rounding=ROUND_DOWN
@@ -137,7 +142,7 @@ class HyperliquidFuturesPublic(HyperliquidRest):
         6 - szDecimals decimals. The default is the nearest valid price, for
         trigger prices. Executable limits use `_limit_price`. A price that is
         already valid is never moved."""
-        spec = self.get_contract_spec(symbol)
+        spec = self._contract_rules(symbol)
         tick = Decimal(
             str(
                 tick_size_at_price(

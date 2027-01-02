@@ -1161,6 +1161,7 @@ def test_public_client_reads_market_data_without_credentials() -> None:
     )
 
     assert public.get_contract_spec("GALA").max_leverage == 3
+    assert public.get_contract_spec("GALA").taker_fee_rate is None
     assert public.get_ticker_price("GALA") == 0.000908
     assert not hasattr(public, "get_balance")
     assert not isinstance(public, FuturesExchange)
@@ -1190,6 +1191,21 @@ class TestPositionCosts:
             return_value={"deployerFeeScale": scale, "growthMode": growth}
         )
         assert api.get_taker_fee_rate("xyz:TSLA") == pytest.approx(expected)
+
+    def test_contract_spec_carries_the_account_taker_rate(self, api: Any) -> None:
+        assert api.get_contract_spec("BTC").taker_fee_rate == pytest.approx(0.000432)
+
+    def test_contract_spec_without_an_account_has_no_rate(self, api: Any) -> None:
+        api.account_address = ""
+
+        assert api.get_contract_spec("BTC").taker_fee_rate is None
+        api.info.user_fees.assert_not_called()
+
+    def test_order_formatting_does_not_read_account_fees(self, api: Any) -> None:
+        api._format_size("BTC", 1.0, 50000.0, True)
+        api._format_price("BTC", 50000.0)
+
+        api.info.user_fees.assert_not_called()
 
     @staticmethod
     def opener(**overrides: Any) -> dict[str, Any]:
